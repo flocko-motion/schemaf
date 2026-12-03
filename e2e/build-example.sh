@@ -284,6 +284,103 @@ done
 ( cd go && go build ./... )
 echo "    ✓ TierMedium, MediumText, QualityMedium; go build ./... passes"
 
+# #123: Node-built code the Go code embeds, besides the frontend (EXTEND.md ›
+# build:go). frontend's build:go writes it into go/web/dist, which is gitignored
+# and never committed; schemaf.sh builds it before dev, test and subcommands,
+# the image build before go build. GET /api/marker serves what was embedded;
+# dev (instances.sh), test (go/web's test) and the image (deploy.sh) check that
+# it is engine/marker.txt as it is now, not a stale build. Its sources live
+# outside frontend/ and go/: the image build must get them too.
+step "add a build:go output that the Go code embeds, never committed"
+MOD=$( cd go && go list -m )
+mkdir -p engine go/web
+echo "marker-$(date +%s)" > engine/marker.txt
+cat > engine/build.mjs <<'JS'
+import { copyFileSync, mkdirSync } from "node:fs"
+mkdirSync("../go/web/dist", { recursive: true })
+copyFileSync("../engine/marker.txt", "../go/web/dist/marker.txt")
+JS
+( cd frontend && npm pkg set 'scripts.build:go=node ../engine/build.mjs' )
+echo "go/web/dist/" >> .gitignore
+cat > go/web/web.go <<'GO'
+// Package web embeds what frontend's build:go writes into go/web/dist.
+package web
+
+import (
+	"embed"
+	"strings"
+)
+
+//go:embed dist
+var dist embed.FS
+
+// Marker returns the embedded marker.
+func Marker() string {
+	b, err := dist.ReadFile("dist/marker.txt")
+	if err != nil {
+		panic(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+GO
+cat > go/web/web_test.go <<'GO'
+package web
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+// The embedded marker is a fresh build of its source.
+func TestMarkerIsFresh(t *testing.T) {
+	src, err := os.ReadFile("../../engine/marker.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := Marker(), strings.TrimSpace(string(src)); got != want {
+		t.Fatalf("embedded marker %q, want %q: build:go did not run before go build", got, want)
+	}
+}
+GO
+cat > go/api/marker.go <<GO
+package api
+
+import (
+	"context"
+
+	schemafapi "github.com/flocko-motion/schemaf/api"
+
+	"${MOD}/web"
+)
+
+// MarkerEndpoint answers with the marker go/web embeds.
+type MarkerEndpoint struct{}
+
+func (MarkerEndpoint) Method() string             { return "GET" }
+func (MarkerEndpoint) Path() string               { return "/api/marker" }
+func (MarkerEndpoint) Auth() schemafapi.AuthLevel { return schemafapi.AuthNone }
+func (MarkerEndpoint) Handle(ctx context.Context, req MarkerReq) (MarkerResp, error) {
+	return MarkerResp{Marker: web.Marker()}, nil
+}
+
+type MarkerReq struct{}
+
+type MarkerResp struct {
+	Marker string \`json:"marker"\`
+}
+GO
+./schemaf.sh codegen
+
+step "without its output, go build stops with the embed error naming the path"
+if OUT=$( cd go && go build ./... 2>&1 ); then
+  echo "go build succeeded without go/web/dist" >&2; exit 1
+fi
+grep -q "pattern dist: no matching files found" <<<"$OUT" || { echo "$OUT" >&2; echo "go build failed without naming the missing dist" >&2; exit 1; }
+echo "    ✓ go build: pattern dist: no matching files found"
+# A stale build on disk: test must replace it (go/web's test fails otherwise).
+mkdir -p go/web/dist && echo stale > go/web/dist/marker.txt
+
 step "run the tests under ${RUNTIME} (each instance on its own database, no postgres in compose)"
 ./schemaf.sh test
 

@@ -1381,3 +1381,82 @@ func TestDockerfileUsesOnlyLockfiles(t *testing.T) {
 	)
 	mustNotContain(t, "Dockerfile.gen", d, "RUN npm install", "RUN go mod tidy", "go mod tidy &&")
 }
+
+// dockerfileInstructions returns the instructions of a Dockerfile, one per
+// line, without comments, blank lines or the shell continuation lines of RUN.
+func dockerfileInstructions(d string) []string {
+	var out []string
+	for _, line := range strings.Split(d, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, " ") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// requireInOrder fails unless each want is a prefix of an instruction, in this order.
+func requireInOrder(t *testing.T, instrs []string, wants ...string) {
+	t.Helper()
+	i := 0
+	for _, w := range wants {
+		for i < len(instrs) && !strings.HasPrefix(instrs[i], w) {
+			i++
+		}
+		if i == len(instrs) {
+			t.Fatalf("Dockerfile.gen lacks %q (in this order: %q):\n%s", w, wants, strings.Join(instrs, "\n"))
+		}
+		i++
+	}
+}
+
+// TestDockerfileStageOrder: with a frontend, the Node stage keeps the repo
+// layout, installs and builds the frontend; a stage on top of it gets the
+// whole repo and runs build:go; the Go stage takes go/ from that one and the
+// frontend's dist from the first (EXTEND.md › build:go). Without a frontend,
+// the Dockerfile is Go-only.
+func TestDockerfileStageOrder(t *testing.T) {
+	t.Run("frontend", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeMinimalProject(t)
+		if err := os.MkdirAll("frontend", 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := runComposeGen(); err != nil {
+			t.Fatal(err)
+		}
+		instrs := dockerfileInstructions(readFile(t, "Dockerfile.gen"))
+		requireInOrder(t, instrs,
+			"FROM node:22-alpine AS frontend",
+			"WORKDIR /src/frontend",
+			"COPY frontend/package*.json ./",
+			"RUN npm ci",
+			"COPY frontend/ ./",
+			"RUN npm run build",
+			"FROM frontend AS gobuild",
+			"COPY . /src/",
+			"RUN npm run --if-present build:go",
+			"FROM golang:",
+			"WORKDIR /src",
+			"COPY --from=gobuild /src/go ./",
+			"COPY --from=frontend /src/frontend/dist ./app/frontend_dist/",
+			"RUN go build -mod=readonly",
+		)
+		for _, in := range instrs {
+			if strings.HasPrefix(in, "COPY go/ ./") {
+				t.Errorf("the Go stage takes go/ from the build context, not from the frontend stage: %q", in)
+			}
+		}
+	})
+	t.Run("no frontend", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeMinimalProject(t)
+		if err := runComposeGen(); err != nil {
+			t.Fatal(err)
+		}
+		d := readFile(t, "Dockerfile.gen")
+		requireInOrder(t, dockerfileInstructions(d),
+			"FROM golang:", "WORKDIR /src", "COPY go/ ./", "RUN go build -mod=readonly", "FROM alpine:")
+		mustNotContain(t, "Dockerfile.gen", d, "node", "npm", "--from=frontend")
+	})
+}

@@ -83,8 +83,14 @@ table_count() {
     | tr -d ' \n' | sed 's/.*"n":\([0-9]*\).*/\1/'
 }
 
-say "a second checkout: ${WT}"
+say "a second checkout: ${WT}, fresh: no frontend packages, a stale build:go output"
 cp -R "$DIR" "$WT"
+# A fresh clone has no node_modules: dev installs them, no manual npm step
+# (INSTALL.md › schemaf.sh). A stale build:go output on disk in both checkouts:
+# dev rebuilds it before it compiles the backend (EXTEND.md › build:go).
+rm -rf "$WT/frontend/node_modules"
+for d in "$DIR" "$WT"; do echo stale > "$d/go/web/dist/marker.txt"; done
+MARKER=$(cat "$DIR/engine/marker.txt")
 
 say "default instance in ${DIR} (ports ${PORT}..$((PORT + 3)))"
 start_dev "$DIR" default all
@@ -96,8 +102,23 @@ wait_http "http://127.0.0.1:${PORT}/api/health"
 wait_http "http://127.0.0.1:${IPORT}/api/health"
 wait_http "http://localhost:$((PORT + 2))/"
 wait_http "http://localhost:$((IPORT + 2))/"
+say "both backends serve the page through Vite (200, not 502)"
+for p in "$PORT" "$IPORT"; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${p}/" || true)
+  [ "$code" = 200 ] || fail "GET / on the backend :${p} answered ${code}, want 200"
+done
 grep -q "ports: backend :${IPORT}, Vite :$((IPORT + 2)), Postgres :$((IPORT + 3))" "$LOGS/instance1.log" \
   || fail "dev --instance 1 did not print its ports"
+
+grep -q "Installing the frontend's packages" "$LOGS/instance1.log" \
+  || fail "dev --instance 1 did not install the frontend packages"
+[ -e "$WT/frontend/node_modules/.package-lock.json" ] || fail "dev did not install $WT/frontend/node_modules"
+
+say "both serve a fresh build:go output"
+for p in "$PORT" "$IPORT"; do
+  got=$(curl -fsS "http://127.0.0.1:${p}/api/marker") || fail "GET :${p}/api/marker failed"
+  [ "$got" = "{\"marker\":\"${MARKER}\"}" ] || fail "GET :${p}/api/marker answered ${got}, want marker ${MARKER}"
+done
 
 say "the instance sticks to its checkout"
 [ "$(cat "$WT/.schemaf/instance")" = 1 ] || fail "$WT/.schemaf/instance does not hold 1"

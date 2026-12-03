@@ -261,12 +261,12 @@ func (a *App) runDev(spec string, resetDB, autoYes bool) error {
 			return cmd.Wait()
 		}
 
-		// Give Vite a moment — fail fast if it crashes.
-		time.Sleep(time.Second)
-		if cmd.ProcessState != nil {
-			cleanup()
-			return fmt.Errorf("frontend dev server failed to start")
-		}
+		// The backend starts once Vite listens, and stops when Vite exits.
+		return superviseVite(cmd, constants.FrontendPort(), viteStartTimeout, func(viteExited <-chan error) error {
+			signal.Stop(sigCh)
+			close(backendUp)
+			return a.serveUntil(viteExited) // superviseVite stops Vite afterwards
+		})
 	}
 
 	// Start Go server (foreground) — reuse the app's serve() method.
@@ -279,6 +279,65 @@ func (a *App) runDev(spec string, resetDB, autoYes bool) error {
 	}
 
 	return nil
+}
+
+// viteStartTimeout bounds how long dev waits for Vite to listen on its port.
+const viteStartTimeout = 30 * time.Second
+
+// superviseVite takes the started Vite process (cmd) and waits until it
+// listens on port. If it exits first or doesn't listen within timeout, it
+// stops Vite and fails: the backend never starts. Otherwise it runs serve,
+// whose channel delivers an error when Vite exits, so the backend can stop.
+// Vite is stopped when serve returns. superviseVite owns cmd.Wait.
+func superviseVite(cmd *exec.Cmd, port int, timeout time.Duration, serve func(viteExited <-chan error) error) error {
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	stopVite := func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+		}
+	}
+
+	deadline := time.Now().Add(timeout)
+	for !viteListening(port) {
+		select {
+		case err := <-exited:
+			return fmt.Errorf("frontend dev server failed to start (%s)", exitStatus(err))
+		case <-time.After(100 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			stopVite()
+			return fmt.Errorf("frontend dev server failed to start: not listening on :%d after %s", port, timeout)
+		}
+	}
+
+	viteExited := make(chan error, 1)
+	go func() {
+		err := <-exited
+		viteExited <- fmt.Errorf("frontend dev server exited (%s) — dev stopped", exitStatus(err))
+	}()
+	err := serve(viteExited)
+	stopVite()
+	return err
+}
+
+// viteListening reports whether something accepts connections on the port,
+// on localhost as the backend's frontend proxy dials it.
+func viteListening(port int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("localhost", strconv.Itoa(port)), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// exitStatus describes how a process ended, from its Wait error.
+func exitStatus(err error) string {
+	if err == nil {
+		return "exit status 0"
+	}
+	return err.Error()
 }
 
 // setUpInstance applies dev's --instance to the checkout (.schemaf/instance),

@@ -241,7 +241,14 @@ Codegen produces:
 ./schemaf.sh instances       # List the project's dev instances on this machine
 ```
 
-`run` starts the production stack with `<runtime> compose` (`podman compose` by default, see [Container runtime](#container-runtime)); the server runs inside the backend container. `dev` starts only Postgres and the project's compose services in containers. The backend runs natively on the host (`go run`), and Vite runs with `npm run dev`. Ctrl-C stops the backend and Vite; the containers keep running. `--instance` runs a separate dev stack, see [Parallel dev instances](#parallel-dev-instances). `build` and `run` need only the container runtime, git and the repository; they never call Go or Node on the host (both run inside the image build).
+`run` starts the production stack with `<runtime> compose` (`podman compose` by default, see [Container runtime](#container-runtime)); the server runs inside the backend container. `dev` starts only Postgres and the project's compose services in containers. The backend runs natively on the host (`go run`), and Vite runs with `npm run dev`. The backend starts only once Vite listens on its port. If Vite fails to start within 30 seconds, or exits while the backend runs, `dev` stops (the backend gracefully) and exits non-zero. Ctrl-C stops the backend and Vite; the containers keep running. `--instance` runs a separate dev stack, see [Parallel dev instances](#parallel-dev-instances). `build` and `run` need only the container runtime, git and the repository; they never call Go or Node on the host (both run inside the image build).
+
+**A fresh clone needs no manual `npm` step.** Before `dev`, `test` and the app's subcommands, `schemaf.sh` prepares the frontend, if the project has one:
+
+1. It runs `npm ci` in `frontend/` when `frontend/node_modules/` is missing, or when `frontend/package-lock.json` differs from what was last installed (`frontend/node_modules/.package-lock.json`, npm's record of the installed tree: the lockfile's packages without the optional ones for other platforms), e.g. after a checkout or pull that changed the lockfile. Otherwise it installs nothing. It installs the dev packages too (`npm ci --include=dev`), whatever `NODE_ENV` or npm's `omit` setting says: Vite is one. Without `frontend/package-lock.json` it refuses (`run npm install in frontend/ and commit frontend/package-lock.json`); it never falls back to `npm install`.
+2. It runs the frontend's [`build:go`](EXTEND.md#node-built-code-the-go-code-embeds-buildgo) script, if there is one, every time.
+
+A failure in either stops the command with npm's output. `codegen` does neither, and `build` and `run` never run Node on the host.
 
 To add custom commands, use `app.AddSubcommand()` in your Go code — see [CLI Subcommands](EXTEND.md#cli-subcommands).
 
@@ -782,6 +789,8 @@ The dev stack's ports are fixed, so only one checkout of a project can run `./sc
 cd ../myapp-349
 ./schemaf.sh dev all --instance 349
 ```
+
+A fresh worktree needs no `npm install`: `schemaf.sh` installs the frontend's packages itself (see [schemaf.sh](#schemafsh)).
 
 **Names.** An instance is named with a whole number ≥ 1, usually the issue number. Without a number, commands use the `default` instance, which is exactly the dev stack described everywhere else. schemaf never picks a name for you.
 

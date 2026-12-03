@@ -178,6 +178,17 @@ versions_everywhere() {
   say "every kind of response carries X-Schemaf-Version: ${tag}, and index.html its meta tag"
 }
 
+# marker_fresh <tag>: the running image's binary embeds a fresh build:go
+# output, built from engine/marker.txt of commit <tag> (EXTEND.md ›
+# build:go). The output itself is never committed.
+marker_fresh() {
+  local want got
+  want=$(git show "$1:engine/marker.txt")
+  got=$(curl -fsS "http://127.0.0.1:${PORT}/api/marker") || fail "GET /api/marker failed"
+  [ "$got" = "{\"marker\":\"${want}\"}" ] || fail "GET /api/marker answered ${got}, want marker ${want}"
+  say "the image embeds a fresh build:go output (${want})"
+}
+
 # health checks that the app answers and the backend runs the expected tag,
 # and that every response says so (versions_everywhere).
 health() {
@@ -236,6 +247,10 @@ say "init's lockfiles are committed"
 git ls-files --error-unmatch frontend/package-lock.json go/go.sum >/dev/null \
   || fail "init's frontend/package-lock.json or go/go.sum is not in the commit (gitignored?)"
 
+# EXTEND.md › build:go: its output is not in the commit; the image builds it.
+say "the build:go output is not committed"
+[ -z "$(git ls-files go/web/dist)" ] || fail "go/web/dist is committed; it must stay gitignored"
+
 say "stale lockfiles stop build, naming the file and the fix"
 # stale_build <what> <expected message>: the working tree has a stale lockfile;
 # a plain build (of the working tree) must fail with the message. Restores it.
@@ -267,15 +282,19 @@ as_runner bash -c 'mkdir -p "$1" && umask 077 && echo "DB_PASS=$(openssl rand -h
 [ "$(as_runner "$DROP/${NAME}-${TAG1}.run" load 2>/dev/null)" = "$TAG1" ]   # same commit again: no-op
 as_runner "$RUN_SH" run --image "$TAG1" -d --wait
 health "$TAG1"
+marker_fresh "$TAG1"
 
-say "upgrade: a second commit, built and loaded as a second tag"
-git -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m "e2e: second"
+say "upgrade: a second commit with a new build:go source, built and loaded as a second tag"
+echo "marker-second-$(date +%s)" > engine/marker.txt
+git add engine/marker.txt
+git -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -q -m "e2e: second"
 TAG2=$(git rev-parse --short HEAD)
 build_artifact "$TAG2"
 hand_over "$TAG2"
 [ "$(as_runner "$DROP/${NAME}-${TAG2}.run" load)" = "$TAG2" ]
 as_runner "$RUN_SH" run --image "$TAG2" -d --wait
 health "$TAG2"
+marker_fresh "$TAG2"
 
 say "image ls marks the running tag; image rm refuses it"
 as_runner "$RUN_SH" image ls | tee /dev/stderr | grep -E "^${TAG2} .*\*$" >/dev/null
@@ -289,6 +308,7 @@ as_runner "$RUN_SH" db --help >/dev/null
 say "rollback: run --image ${TAG1}"
 as_runner "$RUN_SH" run --image "$TAG1" -d --wait
 health "$TAG1"
+marker_fresh "$TAG1"
 
 echo "  ✓ deploy: built, handed over, ran, upgraded and rolled back ($MODE users)"
 

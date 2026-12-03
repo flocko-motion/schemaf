@@ -6,6 +6,7 @@ Back to [README](README.md) | See also: [Installation](INSTALL.md)
 
 - [App Wiring (`go/app/app.go`)](#app-wiring-goappappgo)
 - [Frontend](#frontend)
+  - [Node-built code the Go code embeds: `build:go`](#node-built-code-the-go-code-embeds-buildgo)
   - [Runtime config: `PUBLIC_*`](#runtime-config-public_)
 - [Built-in Endpoints](#built-in-endpoints)
 - [Routing](#routing)
@@ -182,7 +183,30 @@ In [development mode](#development-mode), the Go server reverse-proxies all non-
 
 ### Production
 
-The generated `Dockerfile.gen` (built by `./schemaf.sh build`, see [Deployment](INSTALL.md#deployment)) includes a Node build stage that installs exactly what `frontend/package-lock.json` pins (`npm ci`) and compiles the frontend, then embeds the output into the Go binary via `//go:embed`. No separate frontend container needed.
+The generated `Dockerfile.gen` (built by `./schemaf.sh build`, see [Deployment](INSTALL.md#deployment)) includes a Node build stage that installs exactly what `frontend/package-lock.json` pins (`npm ci`) and compiles the frontend, then embeds the output into the Go binary via `//go:embed`. No separate frontend container needed. If the frontend has a [`build:go`](#node-built-code-the-go-code-embeds-buildgo) script, a Node stage on top of it runs the script after the frontend build, and the Go stage compiles what it wrote.
+
+### Node-built code the Go code embeds: `build:go`
+
+Some Node-built code is not part of the frontend but is embedded by the Go code: e.g. a TypeScript page that a Go handler serves itself, under its own route and with its own headers, from a `//go:embed dist` next to it. Its build output is not committed, so something has to write it into the Go tree before Go compiles. That is the `build:go` script in `frontend/package.json`:
+
+```json
+{
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:go": "esbuild ../go/engine/web/src/main.ts --bundle --minify --outdir=../go/engine/web/dist"
+  }
+}
+```
+
+- **The script name is the whole interface.** There is nothing to configure. A frontend without a `build:go` script works as before.
+- **Where the output goes is up to the project**: wherever its Go embeds it, e.g. `go/engine/web/dist`. Where its sources live is up to the project too, anywhere in the repository. The script runs in `frontend/`, so paths into the Go tree start with `../go/`. Its tools (esbuild, ...) are ordinary packages in `frontend/package.json`, usually dev packages: schemaf always installs those too.
+- **Gitignore the output** (e.g. `go/engine/web/dist/` in the project's `.gitignore`). Nothing checks committed output against its sources; schemaf builds it fresh instead.
+- **Node first, then Go.** schemaf runs `npm run build:go` in `frontend/` before every command that compiles the project's Go:
+  - `./schemaf.sh dev`, `./schemaf.sh test` and the app's subcommands (`./schemaf.sh <cmd>`) run it every time they start, after installing the frontend's packages if needed (see [schemaf.sh](INSTALL.md#schemafsh)). Every time, because schemaf doesn't know the script's sources and so can't tell whether its output is current; a script that is slow can check that itself. `dev` doesn't watch the sources: restart `dev` to pick up a change, as for Go code. `codegen` doesn't run it: it compiles only schemaf's own CLI.
+  - The image build runs it in a Node stage of its own, built on the frontend stage after `npm run build`, with the whole repository copied in at its place (`/src`, so `frontend/` is `/src/frontend` and `../go/` is `/src/go`). The Go stage takes `go/` from that stage and the frontend's `dist` from the frontend stage. A change outside `frontend/` re-runs `build:go` but not the Vite build.
+  - A failing `build:go` stops the command with npm's output.
+- **A bare `go build` on a fresh checkout fails**, because the output isn't there: `go build`'s own embed error names the missing path (`pattern dist: no matching files found`). Use `./schemaf.sh`, which builds it first. The same error stops `build` if `build:go` didn't write what the Go code embeds.
 
 ### Runtime config: `PUBLIC_*`
 

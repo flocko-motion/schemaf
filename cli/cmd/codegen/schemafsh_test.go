@@ -313,3 +313,39 @@ exit 0
 		})
 	}
 }
+
+// TestShellPrerunBeforeGo: dev, test and the app's subcommands run schemaf's
+// prerun (the frontend's packages and build:go, cli.PrepareFrontend) before
+// they compile the project's Go; codegen, which compiles only schemaf's CLI,
+// doesn't.
+func TestShellPrerunBeforeGo(t *testing.T) {
+	script := renderSchemafSh(t, t.TempDir())
+	main := script[strings.LastIndex(script, "\ncase \"$CMD\" in\n"):]
+	branch := func(label string) string {
+		t.Helper()
+		start := strings.Index(main, "\n  "+label+")\n")
+		if start < 0 {
+			t.Fatalf("no %s) branch in schemaf.sh's command switch", label)
+		}
+		end := strings.Index(main[start:], "\n    ;;\n")
+		if end < 0 {
+			t.Fatalf("%s) branch has no end", label)
+		}
+		return main[start : start+end]
+	}
+	const prerun = "go run github.com/flocko-motion/schemaf/cmd/schemaf prerun "
+	for _, tc := range []struct{ label, mode, goCall string }{
+		{"test", "test", "go run github.com/flocko-motion/schemaf/cmd/schemaf test"},
+		{"dev", "dev", `go run "${PROJECT_ROOT}/go" dev`},
+		{"*", "app", `go run "${PROJECT_ROOT}/go" "$CMD"`},
+	} {
+		b := branch(tc.label)
+		pre, run := strings.Index(b, prerun+tc.mode+` "$PROJECT_NAME"`), strings.Index(b, tc.goCall)
+		if pre < 0 || run < 0 || pre > run {
+			t.Errorf("%s) must run %q before %q:\n%s", tc.label, prerun+tc.mode, tc.goCall, b)
+		}
+	}
+	if strings.Contains(branch("codegen"), "prerun") {
+		t.Error("codegen) must not run prerun: it compiles only schemaf's CLI")
+	}
+}
