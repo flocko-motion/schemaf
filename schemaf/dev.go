@@ -5,14 +5,11 @@ package schemaf
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -178,9 +175,6 @@ func (a *App) runDev(spec string, resetDB, autoYes bool) error {
 		if _, err := os.Stat("frontend"); os.IsNotExist(err) {
 			return fmt.Errorf("frontend/ directory not found — run codegen first")
 		}
-		if err := ensureFrontendPackages("frontend"); err != nil {
-			return err
-		}
 	}
 
 	compose := []string{"compose", "-f", "compose.gen.yml", "-f", "compose.dev.gen.yml"}
@@ -285,60 +279,6 @@ func (a *App) runDev(spec string, resetDB, autoYes bool) error {
 	}
 
 	return nil
-}
-
-// frontendNeedsInstall decides whether dev runs npm ci in frontend/, from the
-// modification times of frontend/package-lock.json (lock) and of npm's record
-// of the last install, frontend/node_modules/.package-lock.json (installed).
-// A zero time means the file is missing. Without a lockfile it refuses: npm ci
-// needs one, and dev never falls back to npm install.
-func frontendNeedsInstall(lock, installed time.Time) (bool, error) {
-	if lock.IsZero() {
-		return false, fmt.Errorf("frontend/package-lock.json is missing — run npm install in frontend/ and commit frontend/package-lock.json")
-	}
-	return installed.IsZero() || installed.Before(lock), nil
-}
-
-// ensureFrontendPackages runs npm ci in dir when its packages are missing or
-// older than its lockfile (frontendNeedsInstall). npm's output streams to the
-// terminal; a failing npm ci stops dev.
-func ensureFrontendPackages(dir string) error {
-	if _, err := exec.LookPath("npm"); err != nil {
-		return fmt.Errorf("npm not found on PATH — dev runs the frontend with npm: install Node.js (it brings npm)")
-	}
-	lock, err := modTime(filepath.Join(dir, "package-lock.json"))
-	if err != nil {
-		return err
-	}
-	installed, err := modTime(filepath.Join(dir, "node_modules", ".package-lock.json"))
-	if err != nil {
-		return err
-	}
-	need, err := frontendNeedsInstall(lock, installed)
-	if err != nil || !need {
-		return err
-	}
-	fmt.Fprintln(os.Stderr, "frontend packages missing or outdated — running npm ci")
-	cmd := exec.Command("npm", "ci")
-	cmd.Dir = dir
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("npm ci in %s/ failed: %w", dir, err)
-	}
-	return nil
-}
-
-// modTime returns a file's modification time, or the zero time if it doesn't exist.
-func modTime(path string) (time.Time, error) {
-	fi, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return time.Time{}, nil
-	}
-	if err != nil {
-		return time.Time{}, err
-	}
-	return fi.ModTime(), nil
 }
 
 // viteStartTimeout bounds how long dev waits for Vite to listen on its port.

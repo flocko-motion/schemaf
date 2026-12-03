@@ -13,31 +13,6 @@ import (
 	"time"
 )
 
-func TestFrontendNeedsInstall(t *testing.T) {
-	t0 := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	var missing time.Time
-
-	if _, err := frontendNeedsInstall(missing, t0); err == nil ||
-		!strings.Contains(err.Error(), "frontend/package-lock.json is missing — run npm install in frontend/ and commit frontend/package-lock.json") {
-		t.Fatalf("lockfile missing: want the refusal, got %v", err)
-	}
-	for _, c := range []struct {
-		name      string
-		installed time.Time
-		want      bool
-	}{
-		{"node_modules/.package-lock.json missing", missing, true},
-		{"older than the lockfile", t0.Add(-time.Second), true},
-		{"same age as the lockfile", t0, false},
-		{"newer than the lockfile", t0.Add(time.Second), false},
-	} {
-		got, err := frontendNeedsInstall(t0, c.installed)
-		if err != nil || got != c.want {
-			t.Errorf("%s: got %v, %v; want %v", c.name, got, err, c.want)
-		}
-	}
-}
-
 // The fake Vite: the test binary itself, run as `npm` by a script on PATH.
 // FAKE_VITE selects what it does.
 func TestMain(m *testing.M) {
