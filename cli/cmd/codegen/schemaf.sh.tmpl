@@ -417,6 +417,48 @@ _schemaf_warn_empty_inputs() {
 
 # --- images -------------------------------------------------------------------
 
+# Whether frontend/node_modules holds what frontend/package-lock.json pins.
+# npm records the installed tree in node_modules/.package-lock.json: the
+# lockfile's packages without the root entry and without the optional packages
+# for other platforms, which it doesn't install. Anything else differs. A file
+# it can't read differs too, and says so: npm ci then reports a broken lockfile.
+_schemaf_frontend_installed() {
+  [ -f frontend/node_modules/.package-lock.json ] && [ -f frontend/package-lock.json ] || return 1
+  (cd frontend && node -e '
+    const fs = require("fs");
+    const pkgs = (f) => {
+      try { return JSON.parse(fs.readFileSync(f, "utf8")).packages || {}; }
+      catch (e) { console.error(`schemaf: cannot read frontend/${f} (${e.message}), so npm ci runs`); process.exit(1); }
+    };
+    const lock = pkgs("package-lock.json"), installed = pkgs("node_modules/.package-lock.json");
+    for (const [k, p] of Object.entries(lock)) {
+      if (k === "") continue;
+      if (!(k in installed)) {
+        if ((p.optional || p.devOptional) && (p.os || p.cpu || p.libc)) continue;
+        process.exit(1);
+      }
+      if (JSON.stringify(p) !== JSON.stringify(installed[k])) process.exit(1);
+    }
+    for (const k of Object.keys(installed)) if (!(k in lock)) process.exit(1);
+  ')
+}
+
+# Before every command that compiles the project's Go (dev, test, the app's
+# subcommands), never codegen: install the frontend's packages after a checkout
+# or pull (INSTALL.md › schemaf.sh), then build the Node-built code the Go code
+# embeds (EXTEND.md › build:go). Every time, with no up-to-date check.
+_schemaf_frontend_prepare() {
+  [ -f frontend/package.json ] || return 0
+  command -v npm >/dev/null 2>&1 \
+    || _die "frontend/ needs Node.js and npm, and npm is not on your PATH (INSTALL.md › Prerequisites)"
+  if ! _schemaf_frontend_installed; then
+    echo "Installing the frontend's packages (npm ci in frontend/)..." >&2
+    (cd frontend && npm ci) >&2 || _die "npm ci in frontend/ failed (npm's output above)"
+  fi
+  (cd frontend && npm run --if-present build:go) >&2 \
+    || _die "npm run build:go in frontend/ failed (npm's output above)"
+}
+
 _schemaf_image_exists() {
   _schemaf_container image inspect "$1" >/dev/null 2>&1
 }
@@ -1819,6 +1861,7 @@ case "$CMD" in
     ;;
   test)
     _schemaf_check_fresh
+    _schemaf_frontend_prepare
     go run github.com/flocko-motion/schemaf/cmd/schemaf prerun test "$PROJECT_NAME"
 
 {{- if .HasTestStack}}
@@ -1869,6 +1912,7 @@ case "$CMD" in
     _schemaf_container --exec compose -f compose.gen.yml up "$@"
     ;;
   dev)
+    _schemaf_frontend_prepare
     exec go run "${PROJECT_ROOT}/go" dev "$@"
     ;;
   upgrade)
@@ -1920,6 +1964,7 @@ case "$CMD" in
     echo "Commit go/go.mod and go/go.sum with the generated files."
     ;;
   *)
+    _schemaf_frontend_prepare
     SCHEMAF_CWD="$ORIG_PWD" exec go run "${PROJECT_ROOT}/go" "$CMD" "$@"
     ;;
 esac

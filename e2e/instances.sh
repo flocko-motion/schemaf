@@ -83,8 +83,14 @@ table_count() {
     | tr -d ' \n' | sed 's/.*"n":\([0-9]*\).*/\1/'
 }
 
-say "a second checkout: ${WT}"
+say "a second checkout: ${WT}, fresh: no frontend packages, a stale build:go output"
 cp -R "$DIR" "$WT"
+# A fresh clone has no node_modules: dev installs them, no manual npm step
+# (INSTALL.md › schemaf.sh). A stale build:go output on disk in both checkouts:
+# dev rebuilds it before it compiles the backend (EXTEND.md › build:go).
+rm -rf "$WT/frontend/node_modules"
+for d in "$DIR" "$WT"; do echo stale > "$d/go/web/dist/marker.txt"; done
+MARKER=$(cat "$DIR/frontend/gobuild/marker.txt")
 
 say "default instance in ${DIR} (ports ${PORT}..$((PORT + 3)))"
 start_dev "$DIR" default all
@@ -103,6 +109,12 @@ for p in "$PORT" "$IPORT"; do
 done
 grep -q "ports: backend :${IPORT}, Vite :$((IPORT + 2)), Postgres :$((IPORT + 3))" "$LOGS/instance1.log" \
   || fail "dev --instance 1 did not print its ports"
+
+say "both serve a fresh build:go output"
+for p in "$PORT" "$IPORT"; do
+  got=$(curl -fsS "http://127.0.0.1:${p}/api/marker") || fail "GET :${p}/api/marker failed"
+  [ "$got" = "{\"marker\":\"${MARKER}\"}" ] || fail "GET :${p}/api/marker answered ${got}, want marker ${MARKER}"
+done
 
 say "the instance sticks to its checkout"
 [ "$(cat "$WT/.schemaf/instance")" = 1 ] || fail "$WT/.schemaf/instance does not hold 1"
