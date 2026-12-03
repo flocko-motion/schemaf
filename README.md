@@ -145,7 +145,7 @@ myapp/
 ├── gen/                            # Other generated files
 │   ├── openapi.json                # Generated: OpenAPI spec
 │   ├── schema-sources              # Generated: packages declaring the API's types
-│   └── inputs.sha256               # Generated: hash of codegen's inputs (freshness check)
+│   └── inputs.sha256               # Generated: manifest of codegen's inputs (freshness check)
 ├── go/                            # All Go code (CLI + server unified)
 │   ├── main.go                    # New → app.Wire → Run (three lines)
 │   ├── app/                       # The app's wiring, shared by main.go and the tests
