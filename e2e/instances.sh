@@ -90,7 +90,7 @@ cp -R "$DIR" "$WT"
 # dev rebuilds it before it compiles the backend (EXTEND.md › build:go).
 rm -rf "$WT/frontend/node_modules"
 for d in "$DIR" "$WT"; do echo stale > "$d/go/web/dist/marker.txt"; done
-MARKER=$(cat "$DIR/frontend/gobuild/marker.txt")
+MARKER=$(cat "$DIR/engine/marker.txt")
 
 say "default instance in ${DIR} (ports ${PORT}..$((PORT + 3)))"
 start_dev "$DIR" default all
@@ -109,6 +109,10 @@ for p in "$PORT" "$IPORT"; do
 done
 grep -q "ports: backend :${IPORT}, Vite :$((IPORT + 2)), Postgres :$((IPORT + 3))" "$LOGS/instance1.log" \
   || fail "dev --instance 1 did not print its ports"
+
+grep -q "Installing the frontend's packages" "$LOGS/instance1.log" \
+  || fail "dev --instance 1 did not install the frontend packages"
+[ -e "$WT/frontend/node_modules/.package-lock.json" ] || fail "dev did not install $WT/frontend/node_modules"
 
 say "both serve a fresh build:go output"
 for p in "$PORT" "$IPORT"; do

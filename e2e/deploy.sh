@@ -179,11 +179,11 @@ versions_everywhere() {
 }
 
 # marker_fresh <tag>: the running image's binary embeds a fresh build:go
-# output, built from frontend/gobuild/marker.txt of commit <tag> (EXTEND.md ›
+# output, built from engine/marker.txt of commit <tag> (EXTEND.md ›
 # build:go). The output itself is never committed.
 marker_fresh() {
   local want got
-  want=$(git show "$1:frontend/gobuild/marker.txt")
+  want=$(git show "$1:engine/marker.txt")
   got=$(curl -fsS "http://127.0.0.1:${PORT}/api/marker") || fail "GET /api/marker failed"
   [ "$got" = "{\"marker\":\"${want}\"}" ] || fail "GET /api/marker answered ${got}, want marker ${want}"
   say "the image embeds a fresh build:go output (${want})"
@@ -285,8 +285,8 @@ health "$TAG1"
 marker_fresh "$TAG1"
 
 say "upgrade: a second commit with a new build:go source, built and loaded as a second tag"
-echo "marker-second-$(date +%s)" > frontend/gobuild/marker.txt
-git add frontend/gobuild/marker.txt
+echo "marker-second-$(date +%s)" > engine/marker.txt
+git add engine/marker.txt
 git -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -q -m "e2e: second"
 TAG2=$(git rev-parse --short HEAD)
 build_artifact "$TAG2"

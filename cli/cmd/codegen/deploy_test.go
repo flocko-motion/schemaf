@@ -1411,9 +1411,10 @@ func requireInOrder(t *testing.T, instrs []string, wants ...string) {
 }
 
 // TestDockerfileStageOrder: with a frontend, the Node stage keeps the repo
-// layout, installs, builds the frontend, then copies go/ and runs build:go;
-// the Go stage takes go/ from that stage (EXTEND.md › build:go). Without a
-// frontend, the Dockerfile is Go-only.
+// layout, installs and builds the frontend; a stage on top of it gets the
+// whole repo and runs build:go; the Go stage takes go/ from that one and the
+// frontend's dist from the first (EXTEND.md › build:go). Without a frontend,
+// the Dockerfile is Go-only.
 func TestDockerfileStageOrder(t *testing.T) {
 	t.Run("frontend", func(t *testing.T) {
 		t.Chdir(t.TempDir())
@@ -1432,11 +1433,12 @@ func TestDockerfileStageOrder(t *testing.T) {
 			"RUN npm ci",
 			"COPY frontend/ ./",
 			"RUN npm run build",
-			"COPY go/ /src/go/",
+			"FROM frontend AS gobuild",
+			"COPY . /src/",
 			"RUN npm run --if-present build:go",
 			"FROM golang:",
 			"WORKDIR /src",
-			"COPY --from=frontend /src/go ./",
+			"COPY --from=gobuild /src/go ./",
 			"COPY --from=frontend /src/frontend/dist ./app/frontend_dist/",
 			"RUN go build -mod=readonly",
 		)

@@ -13,15 +13,19 @@ RUN npm ci > /tmp/npm-ci.log 2>&1 || { cat /tmp/npm-ci.log >&2; \
     cat /tmp/npm-ci.log
 COPY frontend/ ./
 RUN npm run build
-# Node-built code the Go code embeds: build:go writes it into the Go tree.
-# After the Vite build, so a Go-only change never re-runs Vite.
-COPY go/ /src/go/
+
+# Node-built code the Go code embeds: build:go writes it into the Go tree
+# (EXTEND.md › build:go). It gets the whole repo, since its sources can live
+# anywhere, in a stage of its own after the Vite build: a change outside
+# frontend/ never re-runs Vite, and the frontend's dist comes from the stage above.
+FROM frontend AS gobuild
+COPY . /src/
 RUN npm run --if-present build:go
 {{end}}
 FROM golang:{{.GoVersion}}-alpine AS build
 WORKDIR /src
 {{- if .HasFrontend}}
-COPY --from=frontend /src/go ./
+COPY --from=gobuild /src/go ./
 COPY --from=frontend /src/frontend/dist ./app/frontend_dist/
 {{- else}}
 COPY go/ ./

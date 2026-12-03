@@ -245,7 +245,7 @@ Codegen produces:
 
 **A fresh clone needs no manual `npm` step.** Before `dev`, `test` and the app's subcommands, `schemaf.sh` prepares the frontend, if the project has one:
 
-1. It runs `npm ci` in `frontend/` when `frontend/node_modules/` is missing, or when `frontend/package-lock.json` differs from what was last installed (`frontend/node_modules/.package-lock.json`, npm's record of the installed tree: the lockfile's packages without the optional ones for other platforms), e.g. after a checkout or pull that changed the lockfile. Otherwise it installs nothing.
+1. It runs `npm ci` in `frontend/` when `frontend/node_modules/` is missing, or when `frontend/package-lock.json` differs from what was last installed (`frontend/node_modules/.package-lock.json`, npm's record of the installed tree: the lockfile's packages without the optional ones for other platforms), e.g. after a checkout or pull that changed the lockfile. Otherwise it installs nothing. It installs the dev packages too (`npm ci --include=dev`), whatever `NODE_ENV` or npm's `omit` setting says: Vite is one. Without `frontend/package-lock.json` it refuses (`run npm install in frontend/ and commit frontend/package-lock.json`); it never falls back to `npm install`.
 2. It runs the frontend's [`build:go`](EXTEND.md#node-built-code-the-go-code-embeds-buildgo) script, if there is one, every time.
 
 A failure in either stops the command with npm's output. `codegen` does neither, and `build` and `run` never run Node on the host.
@@ -789,6 +789,8 @@ The dev stack's ports are fixed, so only one checkout of a project can run `./sc
 cd ../myapp-349
 ./schemaf.sh dev all --instance 349
 ```
+
+A fresh worktree needs no `npm install`: `schemaf.sh` installs the frontend's packages itself (see [schemaf.sh](#schemafsh)).
 
 **Names.** An instance is named with a whole number ≥ 1, usually the issue number. Without a number, commands use the `default` instance, which is exactly the dev stack described everywhere else. schemaf never picks a name for you.
 

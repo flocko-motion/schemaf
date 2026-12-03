@@ -289,17 +289,18 @@ echo "    ✓ TierMedium, MediumText, QualityMedium; go build ./... passes"
 # and never committed; schemaf.sh builds it before dev, test and subcommands,
 # the image build before go build. GET /api/marker serves what was embedded;
 # dev (instances.sh), test (go/web's test) and the image (deploy.sh) check that
-# it is frontend/gobuild/marker.txt as it is now, not a stale build.
+# it is engine/marker.txt as it is now, not a stale build. Its sources live
+# outside frontend/ and go/: the image build must get them too.
 step "add a build:go output that the Go code embeds, never committed"
 MOD=$( cd go && go list -m )
-mkdir -p frontend/gobuild go/web
-echo "marker-$(date +%s)" > frontend/gobuild/marker.txt
-cat > frontend/gobuild/build.mjs <<'JS'
+mkdir -p engine go/web
+echo "marker-$(date +%s)" > engine/marker.txt
+cat > engine/build.mjs <<'JS'
 import { copyFileSync, mkdirSync } from "node:fs"
 mkdirSync("../go/web/dist", { recursive: true })
-copyFileSync("gobuild/marker.txt", "../go/web/dist/marker.txt")
+copyFileSync("../engine/marker.txt", "../go/web/dist/marker.txt")
 JS
-( cd frontend && npm pkg set 'scripts.build:go=node gobuild/build.mjs' )
+( cd frontend && npm pkg set 'scripts.build:go=node ../engine/build.mjs' )
 echo "go/web/dist/" >> .gitignore
 cat > go/web/web.go <<'GO'
 // Package web embeds what frontend's build:go writes into go/web/dist.
@@ -333,7 +334,7 @@ import (
 
 // The embedded marker is a fresh build of its source.
 func TestMarkerIsFresh(t *testing.T) {
-	src, err := os.ReadFile("../../frontend/gobuild/marker.txt")
+	src, err := os.ReadFile("../../engine/marker.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

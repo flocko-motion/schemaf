@@ -314,141 +314,11 @@ exit 0
 	}
 }
 
-// fakeNpm logs every call to $FAKE_STATE/npm and acts per files in $FAKE_STATE:
-// ci_fail / buildgo_fail make that call fail; ci installs by copying
-// $FAKE_STATE/installed (npm's hidden lockfile) into node_modules/.package-lock.json.
-const fakeNpm = `#!/bin/sh
-S="${FAKE_STATE:?}"
-echo "npm $* (in ${PWD##*/})" >> "$S/npm"
-case "$*" in
-  ci)
-    [ ! -f "$S/ci_fail" ] || { echo "npm error ci went wrong" >&2; exit 1; }
-    mkdir -p node_modules && cp "$S/installed" node_modules/.package-lock.json ;;
-  "run --if-present build:go")
-    [ ! -f "$S/buildgo_fail" ] || { echo "npm error build:go went wrong" >&2; exit 2; } ;;
-  *) echo "fake npm: unhandled call: $*" >&2; exit 1 ;;
-esac
-`
-
-// frontendLock is a package-lock.json with the root entry, an installed
-// package and an optional one for another platform. frontendInstalled is
-// what npm records after installing it (node_modules/.package-lock.json):
-// no root entry, and no package it didn't install.
-const frontendLock = `{
-  "name": "frontend",
-  "lockfileVersion": 3,
-  "requires": true,
-  "packages": {
-    "": {"name": "frontend", "dependencies": {"vite": "^6.0.0"}},
-    "node_modules/vite": {"version": "6.0.1", "resolved": "https://registry.npmjs.org/vite/-/vite-6.0.1.tgz"},
-    "node_modules/@esbuild/aix-ppc64": {"version": "0.24.0", "optional": true, "os": ["aix"], "cpu": ["ppc64"]}
-  }
-}
-`
-
-const frontendInstalled = `{
-  "name": "frontend",
-  "lockfileVersion": 3,
-  "requires": true,
-  "packages": {
-    "node_modules/vite": {"version": "6.0.1", "resolved": "https://registry.npmjs.org/vite/-/vite-6.0.1.tgz"}
-  }
-}
-`
-
-// TestShellFrontendPrepare runs _schemaf_frontend_prepare against a stub npm
-// (EXTEND.md › build:go, INSTALL.md › schemaf.sh): npm ci when node_modules is
-// missing or the lockfile differs from what was installed, never otherwise;
-// build:go every time; a failure stops the command.
-func TestShellFrontendPrepare(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash not installed")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
-	script := renderSchemafSh(t, t.TempDir())
-	funcs := shellFunc(t, script, "_die") + shellFunc(t, script, "_schemaf_frontend_installed") +
-		shellFunc(t, script, "_schemaf_frontend_prepare")
-
-	buildGo := "npm run --if-present build:go (in frontend)\n"
-	for _, tc := range []struct {
-		name       string
-		noFront    bool   // no frontend/package.json
-		installed  string // node_modules/.package-lock.json; "" = no node_modules
-		fail       string // ci_fail or buildgo_fail
-		wantNpm    string
-		wantErr    string
-		wantStderr string // when the command goes on
-	}{
-		{name: "no frontend", noFront: true, wantNpm: ""},
-		{name: "node_modules missing", wantNpm: "npm ci (in frontend)\n" + buildGo},
-		{name: "lockfile differs from installed", installed: strings.Replace(frontendInstalled, "6.0.1", "6.0.0", 1),
-			wantNpm: "npm ci (in frontend)\n" + buildGo},
-		{name: "lockfile has a package not installed", installed: strings.Replace(frontendInstalled, `"node_modules/vite"`, `"node_modules/vitex"`, 1),
-			wantNpm: "npm ci (in frontend)\n" + buildGo},
-		{name: "installed matches lockfile", installed: frontendInstalled, wantNpm: buildGo},
-		{name: "installed record unreadable", installed: "{not json", wantNpm: "npm ci (in frontend)\n" + buildGo,
-			wantStderr: "schemaf: cannot read frontend/node_modules/.package-lock.json"},
-		{name: "npm ci fails", fail: "ci_fail", wantNpm: "npm ci (in frontend)\n",
-			wantErr: "ERROR: npm ci in frontend/ failed"},
-		{name: "build:go fails", installed: frontendInstalled, fail: "buildgo_fail", wantNpm: buildGo,
-			wantErr: "ERROR: npm run build:go in frontend/ failed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, state, bin := t.TempDir(), t.TempDir(), t.TempDir()
-			write := func(path, content string, mode os.FileMode) {
-				t.Helper()
-				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), mode); err != nil {
-					t.Fatal(err)
-				}
-			}
-			write(filepath.Join(bin, "npm"), fakeNpm, 0755)
-			write(filepath.Join(state, "installed"), frontendInstalled, 0644)
-			if tc.fail != "" {
-				write(filepath.Join(state, tc.fail), "", 0644)
-			}
-			if !tc.noFront {
-				write(filepath.Join(root, "frontend", "package.json"), `{"name": "frontend"}`, 0644)
-				write(filepath.Join(root, "frontend", "package-lock.json"), frontendLock, 0644)
-			}
-			if tc.installed != "" {
-				write(filepath.Join(root, "frontend", "node_modules", ".package-lock.json"), tc.installed, 0644)
-			}
-			cmd := exec.Command(bash, "-c", "set -euo pipefail\n"+funcs+"_schemaf_frontend_prepare\necho STARTED")
-			cmd.Dir = root
-			cmd.Env = []string{"PATH=" + bin + ":" + filepath.Dir(node) + ":/usr/bin:/bin", "FAKE_STATE=" + state}
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			err := cmd.Run()
-			npmCalls, _ := os.ReadFile(filepath.Join(state, "npm"))
-			if got := string(npmCalls); got != tc.wantNpm {
-				t.Errorf("npm calls:\n%s\nwant:\n%s", got, tc.wantNpm)
-			}
-			if tc.wantErr == "" {
-				if err != nil || stdout.String() != "STARTED\n" {
-					t.Fatalf("want the command to go on, got %v (stdout %q):\n%s", err, stdout.String(), stderr.String())
-				}
-				mustContain(t, "stderr", stderr.String(), tc.wantStderr)
-				return
-			}
-			if err == nil || strings.Contains(stdout.String(), "STARTED") {
-				t.Fatalf("want the command stopped, it went on:\n%s", stderr.String())
-			}
-			mustContain(t, "stderr", stderr.String(), tc.wantErr, "npm error") // npm's own output, then ours
-		})
-	}
-}
-
-// TestShellFrontendPrepareRunsBeforeGo: dev, test and the app's subcommands
-// prepare the frontend before they compile the project's Go; codegen, which
-// compiles only schemaf's CLI, doesn't.
-func TestShellFrontendPrepareRunsBeforeGo(t *testing.T) {
+// TestShellPrerunBeforeGo: dev, test and the app's subcommands run schemaf's
+// prerun (the frontend's packages and build:go, cli.PrepareFrontend) before
+// they compile the project's Go; codegen, which compiles only schemaf's CLI,
+// doesn't.
+func TestShellPrerunBeforeGo(t *testing.T) {
 	script := renderSchemafSh(t, t.TempDir())
 	main := script[strings.LastIndex(script, "\ncase \"$CMD\" in\n"):]
 	branch := func(label string) string {
@@ -463,18 +333,19 @@ func TestShellFrontendPrepareRunsBeforeGo(t *testing.T) {
 		}
 		return main[start : start+end]
 	}
-	for _, tc := range []struct{ label, goCall string }{
-		{"test", "go run github.com/flocko-motion/schemaf/cmd/schemaf test"},
-		{"dev", `go run "${PROJECT_ROOT}/go" dev`},
-		{"*", `go run "${PROJECT_ROOT}/go" "$CMD"`},
+	const prerun = "go run github.com/flocko-motion/schemaf/cmd/schemaf prerun "
+	for _, tc := range []struct{ label, mode, goCall string }{
+		{"test", "test", "go run github.com/flocko-motion/schemaf/cmd/schemaf test"},
+		{"dev", "dev", `go run "${PROJECT_ROOT}/go" dev`},
+		{"*", "app", `go run "${PROJECT_ROOT}/go" "$CMD"`},
 	} {
 		b := branch(tc.label)
-		prep, run := strings.Index(b, "_schemaf_frontend_prepare\n"), strings.Index(b, tc.goCall)
-		if prep < 0 || run < 0 || prep > run {
-			t.Errorf("%s) must run _schemaf_frontend_prepare before %q:\n%s", tc.label, tc.goCall, b)
+		pre, run := strings.Index(b, prerun+tc.mode+` "$PROJECT_NAME"`), strings.Index(b, tc.goCall)
+		if pre < 0 || run < 0 || pre > run {
+			t.Errorf("%s) must run %q before %q:\n%s", tc.label, prerun+tc.mode, tc.goCall, b)
 		}
 	}
-	if strings.Contains(branch("codegen"), "_schemaf_frontend_prepare") {
-		t.Error("codegen) must not prepare the frontend: it compiles only schemaf's CLI")
+	if strings.Contains(branch("codegen"), "prerun") {
+		t.Error("codegen) must not run prerun: it compiles only schemaf's CLI")
 	}
 }
