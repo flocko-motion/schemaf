@@ -298,17 +298,20 @@ Deploying is two steps: **build** an image from a commit, then **run** it. On a 
 
 ### Generated files must be fresh
 
-`build` runs no codegen: generated files are written by developers and committed. To catch a commit whose generated files don't match its inputs, codegen records a hash of its inputs in `gen/inputs.sha256`, and `build` and `test` recompute it. On a mismatch they stop:
+`build` runs no codegen: generated files are written by developers and committed. To catch a commit whose generated files don't match its inputs, codegen records a manifest of its inputs in `gen/inputs.sha256`: one line per input file with its SHA-256, plus the schemaf version. `build`, `run` and `test` recompute it. When it differs they stop and list the inputs that changed since the last codegen:
 
 ```
 generated files are stale — run ./schemaf.sh codegen and commit
+  changed: go/db/queries/games.sql
 ```
+
+Because the manifest has one line per input, two pull requests that change different inputs merge without a conflict on it, and the merged result is fresh without running codegen again. When they do conflict on it (the same input, or inputs next to each other), run `./schemaf.sh codegen` and commit. A `gen/inputs.sha256` holding the single digest of earlier schemaf versions is reported as stale: run codegen once.
 
 The inputs are `go/api/*.go` (without `*.gen.go` and `*_test.go`), the files in `go/db/migrations/` and `go/db/queries/`, `schemaf.toml`, `compose/*.yml`, the packages listed in `gen/schema-sources` (those declaring types the API uses, e.g. `go/obj/*.go`), and the schemaf version required in `go/go.mod`. See [Code Generation](EXTEND.md#code-generation).
 
 The check verifies what the build uses:
 
-- **`build --output`** (a deployment artifact) hashes the inputs **as committed**: the input files of the commit, the commit's `gen/schema-sources` and `go/go.mod`, compared with the commit's `gen/inputs.sha256`. An untracked or gitignored input is not part of that hash. So if codegen ran while, say, a gitignored `compose/extra.yml` was present, the committed `compose.gen.yml` includes a file the artifact won't contain, and `build --output` stops as stale instead of shipping a stack that fails on the run host. An input committed as a symlink is refused: `input <path> is a symlink in commit <short> — an artifact ships the commit, commit the file itself`.
+- **`build --output`** (a deployment artifact) hashes the inputs **as committed**: the input files of the commit, the commit's `gen/schema-sources` and `go/go.mod`, compared with the commit's `gen/inputs.sha256`. An untracked or gitignored input is not part of that manifest. So if codegen ran while, say, a gitignored `compose/extra.yml` was present, the committed `compose.gen.yml` includes a file the artifact won't contain, and `build --output` stops as stale instead of shipping a stack that fails on the run host. An input committed as a symlink is refused: `input <path> is a symlink in commit <short> — an artifact ships the commit, commit the file itself`.
 - **Plain `build`, `run` and `test`** hash the working tree, uncommitted and untracked inputs included, so local testing with uncommitted changes works.
 
 ### `build`
