@@ -247,10 +247,12 @@ EOF
   exit 1
 }
 
-# >>> inputs-hash — the shell side of gen/inputs.sha256 (cli/cmd/codegen/inputs.go).
+# >>> inputs-manifest — the shell side of gen/inputs.sha256 (cli/cmd/codegen/inputs.go).
 # The input list is rendered from Go's inputGlobs and schemaSourceExcludes; a
-# test checks both agree. _schemaf_inputs_hash hashes the working tree,
-# _schemaf_commit_inputs_hash the same inputs as committed (build --output).
+# test checks both agree. _schemaf_inputs_manifest lists the working tree,
+# _schemaf_commit_inputs_manifest the same inputs as committed (build --output).
+# Each "<sha256>  <path>" line is followed by an empty line, then comes
+# "schemaf <version>" (see inputsManifest in inputs.go).
 
 # stdin → hex SHA-256.
 _schemaf_sha256() {
@@ -273,7 +275,7 @@ _schemaf_gomod_version() {
   echo "$v"
 }
 
-_schemaf_inputs_hash() (
+_schemaf_inputs_manifest() (
   shopt -s nullglob
   list=""
   for f in {{.InputGlobs}}; do
@@ -298,10 +300,10 @@ _schemaf_inputs_hash() (
     printf '%s' "$list" | LC_ALL=C sort -u | while IFS= read -r f; do
       [ -n "$f" ] || continue
       sum=$(_schemaf_sha256 < "$f") || exit 1
-      printf '%s  %s\n' "$sum" "$f"
+      printf '%s  %s\n\n' "$sum" "$f"
     done
     printf 'schemaf %s\n' "$ver"
-  } | _schemaf_sha256
+  }
 )
 
 # _schemaf_commit_glob <commit> <glob> — the files of the commit that match
@@ -332,12 +334,12 @@ _schemaf_commit_glob() {
   done
 }
 
-# _schemaf_commit_inputs_hash <commit> — the inputs hash over the commit's
+# _schemaf_commit_inputs_manifest <commit> — the inputs manifest over the commit's
 # versions of the input files, gen/schema-sources and go/go.mod. Untracked and
 # ignored files are not part of it: the commit is what an artifact ships. An
 # input committed as a symlink is an error: the working tree follows it, the
 # commit holds only the link.
-_schemaf_commit_inputs_hash() (
+_schemaf_commit_inputs_manifest() (
   set -f
   commit="$1"
   list=""
@@ -377,12 +379,57 @@ _schemaf_commit_inputs_hash() (
     printf '%s' "$list" | LC_ALL=C sort -u | while IFS= read -r f; do
       [ -n "$f" ] || continue
       sum=$(git cat-file blob "$commit:./$f" | _schemaf_sha256) || exit 1
-      printf '%s  %s\n' "$sum" "$f"
+      printf '%s  %s\n\n' "$sum" "$f"
     done
     printf 'schemaf %s\n' "$ver"
-  } | _schemaf_sha256
+  }
 )
-# <<< inputs-hash
+# _schemaf_inputs_diff <want> <got> — the lines that tell why manifest <want>
+# (the committed gen/inputs.sha256) differs from <got> (the inputs now): per
+# input "changed", "added" or "removed" since the last codegen, sorted by path,
+# then the schemaf version if it changed. A <want> that is not a manifest (the
+# single digest of earlier schemaf versions, merge-conflict markers) gets one line
+# saying so instead. Carriage returns (a checkout with core.autocrlf) are
+# removed from <want> before, by _schemaf_check_fresh*.
+_schemaf_inputs_diff() {
+  local list
+  # awk prints "<I|V><TAB><path><TAB><line>": the inputs sorted by path, then
+  # the version. A line of <want> that is neither entry, version nor empty, a
+  # path or version listed twice, or no version prints nothing.
+  list=$(awk '
+    FNR == NR { side = "want" }
+    FNR != NR { side = "got" }
+    $0 == "" { next }
+    /^schemaf [^ ]+$/ {
+      if (side in ver) bad = 1
+      ver[side] = substr($0, 9); next
+    }
+    {
+      h = substr($0, 1, 64); p = substr($0, 67)
+      if (length($0) > 66 && h !~ /[^0-9a-f]/ && substr($0, 65, 2) == "  ") {
+        if (side == "want") { if (p in w) bad = 1; w[p] = h } else g[p] = h
+        next
+      }
+      if (side == "want") bad = 1
+    }
+    END {
+      if (bad || !("want" in ver)) exit
+      for (p in g) if (!(p in w)) print "I\t" p "\tadded:   " p; else if (w[p] != g[p]) print "I\t" p "\tchanged: " p
+      for (p in w) if (!(p in g)) print "I\t" p "\tremoved: " p
+      if (ver["want"] != ver["got"]) print "V\t\tschemaf: " ver["want"] " → " ver["got"]
+    }' <(printf '%s\n' "$1") <(printf '%s\n' "$2") | LC_ALL=C sort -t $'\t' -k1,1 -k2,2 | cut -f3) \
+    || { echo "  (comparing the manifests failed — see the error above)"; return 0; }
+  if [ -z "$list" ]; then
+    # Not a manifest, or one laid out differently (order, empty lines).
+    list="gen/inputs.sha256 is not in the format this schemaf writes (e.g. the single digest of an older schemaf, or merge-conflict markers)"
+  fi
+  printf '%s\n' "$list" | sed 's/^/  /'
+}
+
+# _schemaf_stale <want> <got> — stop: the generated files are stale.
+_schemaf_stale() {
+  _die "generated files are stale — run ./schemaf.sh codegen and commit"$'\n'"$(_schemaf_inputs_diff "$1" "$2")"
+}
 
 # Refuse when generated files don't match their inputs (EXTEND.md › Code Generation).
 # _schemaf_check_fresh checks the working tree (plain build, run, test);
@@ -391,19 +438,20 @@ _schemaf_commit_inputs_hash() (
 _schemaf_check_fresh() {
   local want got
   [ -f gen/inputs.sha256 ] || _die "gen/inputs.sha256 not found — run ./schemaf.sh codegen and commit"
-  want=$(tr -d '[:space:]' < gen/inputs.sha256)
-  got=$(_schemaf_inputs_hash) || exit 1
-  [ "$want" = "$got" ] || _die "generated files are stale — run ./schemaf.sh codegen and commit"
+  want=$(tr -d '\r' < gen/inputs.sha256)
+  got=$(_schemaf_inputs_manifest) || exit 1
+  [ "$want" = "$got" ] || _schemaf_stale "$want" "$got"
 }
 
 _schemaf_check_fresh_commit() {
   local commit="$1" want got
   git cat-file -e "$commit:./gen/inputs.sha256" 2>/dev/null \
     || _die "gen/inputs.sha256 is not in commit ${commit:0:7} — run ./schemaf.sh codegen and commit"
-  want=$(git cat-file blob "$commit:./gen/inputs.sha256" | tr -d '[:space:]')
-  got=$(_schemaf_commit_inputs_hash "$commit") || exit 1
-  [ "$want" = "$got" ] || _die "generated files are stale — run ./schemaf.sh codegen and commit"
+  want=$(git cat-file blob "$commit:./gen/inputs.sha256" | tr -d '\r')
+  got=$(_schemaf_commit_inputs_manifest "$commit") || exit 1
+  [ "$want" = "$got" ] || _schemaf_stale "$want" "$got"
 }
+# <<< inputs-manifest
 
 # Print codegen's warnings about empty inputs (EXTEND.md › Empty inputs).
 # Empty input is valid: this never fails.

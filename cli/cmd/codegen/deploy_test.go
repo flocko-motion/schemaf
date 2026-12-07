@@ -191,7 +191,7 @@ func (u *shUser) setContainer(content string) {
 }
 
 // newDeployProject generates a project in a temp dir (codegen compose + inputs
-// hash), commits it, and returns its root. It changes the working directory.
+// manifest), commits it, and returns its root. It changes the working directory.
 func newDeployProject(t *testing.T) string {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "tar"} {
@@ -205,7 +205,7 @@ func newDeployProject(t *testing.T) string {
 	if err := runComposeGen(); err != nil {
 		t.Fatal(err)
 	}
-	if err := runInputsHashGen(); err != nil {
+	if err := runInputsManifestGen(); err != nil {
 		t.Fatal(err)
 	}
 	git(t, root, "init", "-q")
@@ -249,60 +249,60 @@ func mustNotContain(t *testing.T, what, got string, unwanted ...string) {
 	}
 }
 
-// extractInputsHash returns the inputs-hash section of a rendered schemaf.sh.
-func extractInputsHash(t *testing.T, script string) string {
+// extractInputsManifest returns the inputs-manifest section of a rendered schemaf.sh.
+func extractInputsManifest(t *testing.T, script string) string {
 	t.Helper()
-	start := strings.Index(script, "# >>> inputs-hash")
-	end := strings.Index(script, "# <<< inputs-hash")
+	start := strings.Index(script, "# >>> inputs-manifest")
+	end := strings.Index(script, "# <<< inputs-manifest")
 	if start < 0 || end < start {
-		t.Fatal("schemaf.sh has no inputs-hash section")
+		t.Fatal("schemaf.sh has no inputs-manifest section")
 	}
 	return script[start:end]
 }
 
-func TestInputsHashShellAgreesWithGo(t *testing.T) {
+func TestInputsManifestShellAgreesWithGo(t *testing.T) {
 	root := newDeployProject(t)
-	funcs := extractInputsHash(t, readFile(t, "schemaf.sh"))
-	shellHash := func() string {
+	funcs := extractInputsManifest(t, readFile(t, "schemaf.sh"))
+	shellManifest := func() string {
 		t.Helper()
-		cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+funcs+"\n_schemaf_inputs_hash")
+		cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+funcs+"\n_schemaf_inputs_manifest")
 		cmd.Dir = root
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("shell inputs hash: %v\n%s", err, out)
+			t.Fatalf("shell inputs manifest: %v\n%s", err, out)
 		}
-		return strings.TrimSpace(string(out))
+		return string(out)
 	}
-	// The commit-based variant (build --output) hashes HEAD's versions.
-	commitHash := func() string {
+	// The commit-based variant (build --output) lists HEAD's versions.
+	commitManifest := func() string {
 		t.Helper()
-		cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+funcs+"\n_schemaf_commit_inputs_hash HEAD")
+		cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+funcs+"\n_schemaf_commit_inputs_manifest HEAD")
 		cmd.Dir = root
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("shell commit inputs hash: %v\n%s", err, out)
+			t.Fatalf("shell commit inputs manifest: %v\n%s", err, out)
 		}
-		return strings.TrimSpace(string(out))
+		return string(out)
 	}
-	goHash := func() string {
+	goManifest := func() string {
 		t.Helper()
-		h, err := inputsHash()
+		m, err := inputsManifest()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return h
+		return m
 	}
 
-	if g, s, c := goHash(), shellHash(), commitHash(); g != s || g != c {
+	if g, s, c := goManifest(), shellManifest(), commitManifest(); g != s || g != c {
 		t.Fatalf("Go and shell disagree: go %s, shell %s, shell (commit) %s", g, s, c)
 	}
-	if got := strings.TrimSpace(readFile(t, inputsHashFile)); got != goHash() {
-		t.Fatalf("%s = %s, want %s", inputsHashFile, got, goHash())
+	if got := readFile(t, inputsManifestFile); got != goManifest() {
+		t.Fatalf("%s = %s, want %s", inputsManifestFile, got, goManifest())
 	}
 
-	// Non-inputs change neither hash: generated Go, dotfiles, dev-only paths
+	// Non-inputs change neither manifest: generated Go, dotfiles, dev-only paths
 	// outside the globs, files in subdirectories.
-	before := goHash()
+	before := goManifest()
 	for path, content := range map[string]string{
 		"go/api/endpoints.gen.go":       "package api\n",
 		"go/api/hello_test.go":          "package api\n",
@@ -316,11 +316,11 @@ func TestInputsHashShellAgreesWithGo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if g, s := goHash(), shellHash(); g != before || s != before {
-		t.Fatalf("non-inputs changed the hash: before %s, go %s, shell %s", before, g, s)
+	if g, s := goManifest(), shellManifest(); g != before || s != before {
+		t.Fatalf("non-inputs changed the manifest: before %s, go %s, shell %s", before, g, s)
 	}
 
-	// Each kind of input changes both hashes the same way.
+	// Each kind of input changes both manifests the same way.
 	for _, change := range []struct{ path, content string }{
 		{"go/api/hello.go", "package api\n// changed\n"},
 		{"go/api/new.go", "package api\n"},
@@ -330,13 +330,13 @@ func TestInputsHashShellAgreesWithGo(t *testing.T) {
 		{"compose/tools.dev.yml", "services: {}\n"},
 		{"go/go.mod", "module myapp\n\ngo 1.24\n\nrequire github.com/flocko-motion/schemaf v1.12.0\n"},
 	} {
-		prev := goHash()
+		prev := goManifest()
 		if err := os.WriteFile(change.path, []byte(change.content), 0644); err != nil {
 			t.Fatal(err)
 		}
-		g, s := goHash(), shellHash()
+		g, s := goManifest(), shellManifest()
 		if g == prev {
-			t.Errorf("changing %s did not change the hash", change.path)
+			t.Errorf("changing %s did not change the manifest", change.path)
 		}
 		if g != s {
 			t.Errorf("after changing %s, Go and shell disagree: go %s, shell %s", change.path, g, s)
@@ -356,16 +356,16 @@ func TestInputsHashShellAgreesWithGo(t *testing.T) {
 	agree := func(what string, wantChange bool) {
 		t.Helper()
 		prev := before
-		g, s := goHash(), shellHash()
+		g, s := goManifest(), shellManifest()
 		if g != s {
 			t.Errorf("%s: Go and shell disagree: go %s, shell %s", what, g, s)
 		}
 		if (g != prev) != wantChange {
-			t.Errorf("%s: hash changed = %v, want %v", what, g != prev, wantChange)
+			t.Errorf("%s: manifest changed = %v, want %v", what, g != prev, wantChange)
 		}
 		before = g
 	}
-	before = goHash()
+	before = goManifest()
 	write("go/obj/user.go", "package obj\n")
 	agree("unlisted package", false)
 	write(schemaSourcesFile, "go/obj/*.go\ngo/api/*.go\ngo/obj/*.go\n")
@@ -381,42 +381,42 @@ func TestInputsHashShellAgreesWithGo(t *testing.T) {
 	write(schemaSourcesFile, "go/obj/*.go\n")
 	agree("dropping a duplicate glob", false)
 
-	// Uncommitted inputs are not in the commit's hash; once everything above
-	// (inputs and non-inputs alike) is committed, the commit's hash agrees
+	// Uncommitted inputs are not in the commit's manifest; once everything above
+	// (inputs and non-inputs alike) is committed, the commit's manifest agrees
 	// with the working tree's. A symlink that isn't an input (an API test
 	// file) is no error in the commit.
-	if c := commitHash(); c == goHash() {
-		t.Error("commit hash includes uncommitted inputs")
+	if c := commitManifest(); c == goManifest() {
+		t.Error("commit manifest includes uncommitted inputs")
 	}
 	if err := os.Symlink("hello.go", "go/api/link_test.go"); err != nil {
 		t.Fatal(err)
 	}
 	commitAll(t, root, "everything")
-	if g, s, c := goHash(), shellHash(), commitHash(); g != s || g != c {
+	if g, s, c := goManifest(), shellManifest(), commitManifest(); g != s || g != c {
 		t.Fatalf("after committing, Go and shell disagree: go %s, shell %s, shell (commit) %s", g, s, c)
 	}
 
-	// An untracked or ignored input changes the working tree's hash only.
-	before = goHash()
+	// An untracked or ignored input changes the working tree's manifest only.
+	before = goManifest()
 	write(".gitignore", "compose/extra.yml\n")
 	commitAll(t, root, "ignore")
 	write("compose/extra.yml", "services: {}\n")
 	write("go/obj/untracked.go", "package obj\n")
-	if g, s, c := goHash(), shellHash(), commitHash(); g == before || g != s || c != before {
+	if g, s, c := goManifest(), shellManifest(), commitManifest(); g == before || g != s || c != before {
 		t.Fatalf("untracked inputs: before %s, go %s, shell %s, shell (commit) %s (want go = shell != commit = before)", before, g, s, c)
 	}
 }
 
-// TestInputsHashShasumFallback hides sha256sum, so the shell hash takes the
+// TestInputsManifestShasumFallback hides sha256sum, so the shell manifest takes the
 // shasum -a 256 path (macOS), and checks it still equals Go's.
-func TestInputsHashShasumFallback(t *testing.T) {
+func TestInputsManifestShasumFallback(t *testing.T) {
 	root := newDeployProject(t)
 	shasum, err := exec.LookPath("shasum")
 	if err != nil {
 		t.Skip("shasum not installed")
 	}
 	bash, _ := exec.LookPath("bash")
-	// PATH holds exactly the tools the inputs hash needs, without sha256sum.
+	// PATH holds exactly the tools the inputs manifest needs, without sha256sum.
 	bin := t.TempDir()
 	for _, tool := range []string{"awk", "sort", "cut", "perl"} {
 		p, err := exec.LookPath(tool)
@@ -434,22 +434,180 @@ func TestInputsHashShasumFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	funcs := extractInputsHash(t, readFile(t, "schemaf.sh"))
+	funcs := extractInputsManifest(t, readFile(t, "schemaf.sh"))
 	cmd := exec.Command(bash, "-c", "set -euo pipefail\n"+
 		"! command -v sha256sum >/dev/null || { echo 'sha256sum still on PATH' >&2; exit 9; }\n"+
-		funcs+"\n_schemaf_inputs_hash")
+		funcs+"\n_schemaf_inputs_manifest")
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + bin}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("shell inputs hash via shasum: %v\n%s", err, out)
+		t.Fatalf("shell inputs manifest via shasum: %v\n%s", err, out)
 	}
-	want, err := inputsHash()
+	want, err := inputsManifest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(out)); got != want {
-		t.Fatalf("shasum path: shell %s, go %s", got, want)
+	if got := string(out); got != want {
+		t.Fatalf("shasum path: shell\n%s\ngo\n%s", got, want)
+	}
+}
+
+// runFreshCheck runs a check function of schemaf.sh's inputs-manifest section
+// (_schemaf_check_fresh or _schemaf_check_fresh_commit) in dir.
+func runFreshCheck(t *testing.T, dir string, check ...string) (string, bool) {
+	t.Helper()
+	funcs := extractInputsManifest(t, readFile(t, filepath.Join(dir, "schemaf.sh")))
+	cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+
+		"_die() { echo \"ERROR: $*\" >&2; exit 1; }\n"+funcs+"\n"+strings.Join(check, " "))
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err == nil
+}
+
+// writeFile writes content to path, or fails the test.
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestInputsManifestStaleReport: a stale manifest names what differs.
+func TestInputsManifestStaleReport(t *testing.T) {
+	root := newDeployProject(t)
+	write := func(path, content string) { t.Helper(); writeFile(t, path, content) }
+	if out, ok := runFreshCheck(t, root, "_schemaf_check_fresh"); !ok {
+		t.Fatalf("fresh project refused:\n%s", out)
+	}
+	// A checkout with core.autocrlf: carriage returns don't make it stale.
+	manifest := readFile(t, inputsManifestFile)
+	write(inputsManifestFile, strings.ReplaceAll(manifest, "\n", "\r\n"))
+	if out, ok := runFreshCheck(t, root, "_schemaf_check_fresh"); !ok {
+		t.Fatalf("CRLF manifest refused:\n%s", out)
+	}
+	write(inputsManifestFile, manifest)
+
+	write("go/api/hello.go", "package api\n// changed\n")
+	write("go/api/new.go", "package api\n")
+	if err := os.Remove("go/db/queries/t.sql"); err != nil {
+		t.Fatal(err)
+	}
+	write("go/go.mod", "module myapp\n\ngo 1.24\n\nrequire github.com/flocko-motion/schemaf v1.12.0\n")
+	out, ok := runFreshCheck(t, root, "_schemaf_check_fresh")
+	if ok {
+		t.Fatal("stale inputs accepted")
+	}
+	want := "ERROR: generated files are stale — run ./schemaf.sh codegen and commit\n" +
+		"  changed: go/api/hello.go\n" +
+		"  added:   go/api/new.go\n" +
+		"  removed: go/db/queries/t.sql\n" +
+		"  schemaf: v1.11.0 → v1.12.0\n"
+	if out != want {
+		t.Fatalf("stale report:\n%s\nwant:\n%s", out, want)
+	}
+	git(t, root, "checkout", "-q", "--", ".")
+	_ = os.Remove("go/api/new.go")
+
+	notManifest := "gen/inputs.sha256 is not in the format this schemaf writes (e.g. the single digest of an older schemaf, or merge-conflict markers)"
+	for name, content := range map[string]string{
+		"the single digest of earlier versions": "49bff5ee25073ceb0dfc82fe4840454d7062febe7375b5e204b7434983551690\n",
+		"merge-conflict markers":                "<<<<<<< HEAD\n" + readFile(t, inputsManifestFile) + "=======\n" + readFile(t, inputsManifestFile) + ">>>>>>> other\n",
+		"entries without the empty lines":       strings.ReplaceAll(readFile(t, inputsManifestFile), "\n\n", "\n"),
+	} {
+		write(inputsManifestFile, content)
+		out, ok := runFreshCheck(t, root, "_schemaf_check_fresh")
+		if ok {
+			t.Fatalf("%s: accepted", name)
+		}
+		mustContain(t, name, out, "generated files are stale — run ./schemaf.sh codegen and commit", notManifest)
+		mustNotContain(t, name, out, "added:", "changed:")
+	}
+
+	// build --output checks the commit's file the same way.
+	commitAll(t, root, "old format")
+	out, ok = runFreshCheck(t, root, "_schemaf_check_fresh_commit", "HEAD")
+	if ok {
+		t.Fatal("commit with a non-manifest accepted")
+	}
+	mustContain(t, "commit check", out, "generated files are stale — run ./schemaf.sh codegen and commit", notManifest)
+}
+
+// TestInputsManifestMergesCleanly: two branches that change different inputs,
+// each with a fresh manifest, merge into a fresh result without codegen; also
+// when the inputs are neighbours in the manifest.
+func TestInputsManifestMergesCleanly(t *testing.T) {
+	root := newDeployProject(t)
+	write := func(path, content string) { t.Helper(); writeFile(t, path, content) }
+	regen := func() {
+		t.Helper()
+		if err := runInputsManifestGen(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go/api/a.go", "package api\n")
+	write("go/api/b.go", "package api\n")
+	regen()
+	commitAll(t, root, "neighbours")
+	base := git(t, root, "rev-parse", "--abbrev-ref", "HEAD")
+
+	git(t, root, "checkout", "-q", "-b", "x")
+	write("go/api/a.go", "package api\n// x\n")
+	regen()
+	commitAll(t, root, "x")
+
+	git(t, root, "checkout", "-q", base)
+	git(t, root, "checkout", "-q", "-b", "y")
+	write("go/api/b.go", "package api\n// y\n")
+	write("go/db/queries/t.sql", "-- y\n")
+	regen()
+	commitAll(t, root, "y")
+
+	git(t, root, "-c", "core.editor=true", "merge", "-q", "--no-edit", "x")
+	if out, ok := runFreshCheck(t, root, "_schemaf_check_fresh"); !ok {
+		t.Fatalf("merged result is stale:\n%s", out)
+	}
+	if out, ok := runFreshCheck(t, root, "_schemaf_check_fresh_commit", "HEAD"); !ok {
+		t.Fatalf("merge commit is stale:\n%s", out)
+	}
+}
+
+// TestInputsManifestFormat pins the manifest's text: one "<sha256>  <path>"
+// line per input in byte-wise order, each followed by an empty line, then the
+// schemaf version. Empty files hash to SHA-256's well-known empty digest.
+func TestInputsManifestFormat(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for path, content := range map[string]string{
+		"go/go.mod":           "module x\nrequire github.com/flocko-motion/schemaf v1.2.3\n",
+		"schemaf.toml":        "",
+		"go/api/b.go":         "",
+		"go/api/a.go":         "",
+		"go/api/a.gen.go":     "",
+		"go/db/queries/q.sql": "",
+	} {
+		_ = os.MkdirAll(filepath.Dir(path), 0755)
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	want := empty + "  go/api/a.go\n\n" +
+		empty + "  go/api/b.go\n\n" +
+		empty + "  go/db/queries/q.sql\n\n" +
+		empty + "  schemaf.toml\n\n" +
+		"schemaf v1.2.3\n"
+	got, err := inputsManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("manifest:\n%s\nwant:\n%s", got, want)
+	}
+	if err := runInputsManifestGen(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, inputsManifestFile); got != want {
+		t.Fatalf("%s:\n%s\nwant:\n%s", inputsManifestFile, got, want)
 	}
 }
 
@@ -584,7 +742,7 @@ func TestBuild(t *testing.T) {
 			if code == 0 {
 				t.Fatalf("%v accepted stale generated files", args)
 			}
-			mustContain(t, "stderr", stderr, "generated files are stale — run ./schemaf.sh codegen and commit")
+			mustContain(t, "stderr", stderr, "generated files are stale — run ./schemaf.sh codegen and commit", "  changed: go/api/hello.go")
 		}
 	})
 
@@ -601,7 +759,7 @@ func TestBuild(t *testing.T) {
 		if err := runComposeGen(); err != nil {
 			t.Fatal(err)
 		}
-		if err := runInputsHashGen(); err != nil {
+		if err := runInputsManifestGen(); err != nil {
 			t.Fatal(err)
 		}
 		mustContain(t, "compose.gen.yml", readFile(t, filepath.Join(root, "compose.gen.yml")), "extra.yml")
@@ -636,7 +794,7 @@ func TestBuild(t *testing.T) {
 		if err := os.Symlink("t.sql", filepath.Join(root, "go/db/queries/link.sql")); err != nil {
 			t.Fatal(err)
 		}
-		if err := runInputsHashGen(); err != nil {
+		if err := runInputsManifestGen(); err != nil {
 			t.Fatal(err)
 		}
 		commitAll(t, root, "symlinked query")
@@ -1005,7 +1163,7 @@ func TestArtifactProjectInSubdirectory(t *testing.T) {
 	if err := runComposeGen(); err != nil {
 		t.Fatal(err)
 	}
-	if err := runInputsHashGen(); err != nil {
+	if err := runInputsManifestGen(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("monorepo\n"), 0644); err != nil {
@@ -1049,7 +1207,7 @@ func setSchemafVersion(t *testing.T, root, v string) {
 	if err := runComposeGen(); err != nil {
 		t.Fatal(err)
 	}
-	if err := runInputsHashGen(); err != nil {
+	if err := runInputsManifestGen(); err != nil {
 		t.Fatal(err)
 	}
 	commitAll(t, root, "schemaf "+v)

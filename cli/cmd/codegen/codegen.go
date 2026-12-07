@@ -20,7 +20,7 @@ func SubcommandProvider(ctx *cli.Context) []*cobra.Command {
 the frontend scaffold and FrontendFS, compose files and schemaf.sh, migrations,
 the release workflow, sqlc queries, endpoints and the OpenAPI spec, the TypeScript and Go API
 clients and the TypeScript test wrappers. Then it records the empty inputs
-(gen/empty-inputs) and the inputs hash (gen/inputs.sha256).`,
+(gen/empty-inputs) and the inputs manifest (gen/inputs.sha256).`,
 		Args: cobra.NoArgs,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return chdirToProjectRoot()
@@ -81,5 +81,5 @@ func runAll(ctx *cli.Context) error {
 	if err := runEmptyInputsGen(); err != nil {
 		return err
 	}
-	return runInputsHashGen()
+	return runInputsManifestGen()
 }

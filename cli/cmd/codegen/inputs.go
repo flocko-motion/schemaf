@@ -19,19 +19,22 @@ import (
 	cli "github.com/flocko-motion/schemaf/cli"
 )
 
-// inputsHashFile records the hash of codegen's normative inputs. build and
-// test (schemaf.sh) recompute it and refuse when it doesn't match, i.e. when
-// generated files are stale. See EXTEND.md › Code Generation.
-const inputsHashFile = "gen/inputs.sha256"
+// inputsManifestFile records the manifest of codegen's normative inputs: one
+// line per input with its SHA-256, so pull requests that change different
+// inputs merge without conflicting on it. build and test (schemaf.sh)
+// recompute it and refuse when it differs, i.e. when generated files are
+// stale. The name stays from the time it held a single digest; each line is
+// still sha256sum's. See EXTEND.md › Code Generation.
+const inputsManifestFile = "gen/inputs.sha256"
 
 // schemafModule is the framework's module path, as required in go/go.mod.
 const schemafModule = "github.com/flocko-motion/schemaf"
 
 // inputGlobs are codegen's normative inputs, relative to the project root.
 // This is the single definition: schemaf.sh.tmpl renders the same list into
-// its shell implementation (_schemaf_inputs_hash over the working tree,
-// _schemaf_commit_inputs_hash over a commit for build --output), and a test
-// checks that all compute the same hash. Globs match like bash without dotglob: names
+// its shell implementation (_schemaf_inputs_manifest over the working tree,
+// _schemaf_commit_inputs_manifest over a commit for build --output), and a test
+// checks that all compute the same manifest. Globs match like bash without dotglob: names
 // starting with "." are never inputs.
 var inputGlobs = []string{
 	"go/api/*.go",
@@ -135,11 +138,12 @@ func readSchemaSources() ([]string, error) {
 	return globs, nil
 }
 
-// inputsHash computes the hash of codegen's inputs in the current directory
-// (the project root): for each input file in sorted order the line
-// "<sha256 of file>  <path>\n" (sha256sum's format), then "schemaf <version>\n";
-// the result is the hex SHA-256 of that text.
-func inputsHash() (string, error) {
+// inputsManifest computes the manifest of codegen's inputs in the current
+// directory (the project root): for each input file in sorted order the line
+// "<sha256 of file>  <path>\n" (sha256sum's format) followed by an empty line,
+// then "schemaf <version>\n". The empty line keeps changes to neighbouring
+// inputs off adjacent lines, which git would merge as a conflict.
+func inputsManifest() (string, error) {
 	files, err := inputFiles()
 	if err != nil {
 		return "", err
@@ -155,26 +159,25 @@ func inputsHash() (string, error) {
 			return "", err
 		}
 		sum := sha256.Sum256(data)
-		fmt.Fprintf(&manifest, "%s  %s\n", hex.EncodeToString(sum[:]), f)
+		fmt.Fprintf(&manifest, "%s  %s\n\n", hex.EncodeToString(sum[:]), f)
 	}
 	fmt.Fprintf(&manifest, "schemaf %s\n", version)
-	sum := sha256.Sum256([]byte(manifest.String()))
-	return hex.EncodeToString(sum[:]), nil
+	return manifest.String(), nil
 }
 
-// runInputsHashGen writes gen/inputs.sha256. It is the last codegen step.
-func runInputsHashGen() error {
-	h, err := inputsHash()
+// runInputsManifestGen writes gen/inputs.sha256. It is the last codegen step.
+func runInputsManifestGen() error {
+	manifest, err := inputsManifest()
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll("gen", 0755); err != nil {
 		return fmt.Errorf("creating gen/: %w", err)
 	}
-	if err := os.WriteFile(inputsHashFile, []byte(h+"\n"), 0644); err != nil {
-		return fmt.Errorf("writing %s: %w", inputsHashFile, err)
+	if err := os.WriteFile(inputsManifestFile, []byte(manifest), 0644); err != nil {
+		return fmt.Errorf("writing %s: %w", inputsManifestFile, err)
 	}
-	cli.Success("Generated %s", inputsHashFile)
+	cli.Success("Generated %s", inputsManifestFile)
 	return nil
 }
 
