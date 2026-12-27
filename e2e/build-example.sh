@@ -178,6 +178,7 @@ GO
 step "add a TypeScript test against an authenticated, a DB-backed and a parameterised endpoint"
 cat > go/tests/api.test.ts <<'TS'
 import { Api } from "../../frontend/src/api/generated/api.gen"
+import { apiFetch, ApiError } from "../../frontend/src/api/generated/connection.gen"
 
 export async function testUserMe(baseUrl: string, token: string) {
   const resp = await fetch(`${baseUrl}/api/user/me`, { headers: { Authorization: `Bearer ${token}` } })
@@ -217,6 +218,45 @@ export async function testParams(baseUrl: string) {
 
   const badPath = await fetch(`${baseUrl}/api/echo/abc?sort=name`)
   if (badPath.status !== 400) throw new Error(`GET /api/echo/abc: expected 400, got ${badPath.status}`)
+}
+
+// #120: the generated client on apiFetch: typed errors, and a write sent with
+// an idempotency key through the generated server.
+export async function testConnection(baseUrl: string) {
+  const api = new Api({ baseUrl, customFetch: apiFetch }).api
+  const put = await api.putApiNumber({ number: 7 })
+  if (put.status !== 200) throw new Error(`putApiNumber: expected 200, got ${put.status}`)
+  try {
+    await api.getApiUserMe()
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401 && e.code === "unauthorized") return
+    throw e
+  }
+  throw new Error("getApiUserMe without a token: expected an ApiError")
+}
+TS
+
+# #120: the finished client and its connection handling, used the documented
+# way. The image build type-checks it (tsc) with the scaffold's strict tsconfig.
+cat > frontend/src/connection-check.ts <<'TS'
+import { api } from "./api/generated/api.gen";
+import { apiFetch, ApiError, connection, ConnectionLostError, ServerError, type ConnectionState } from "./api/generated/connection.gen";
+
+export async function check(signal: AbortSignal): Promise<string> {
+  const stop: () => void = connection.subscribe((s: ConnectionState) => console.log(s));
+  if (connection.state !== "online") connection.retryNow();
+  try {
+    const res = await api.getApiEchoN(7, { sort: "name" }, { signal });
+    await apiFetch("/api/number", { method: "PUT", body: "{}" });
+    return res.data.sort;
+  } catch (e) {
+    if (e instanceof ServerError) return e.id;
+    if (e instanceof ApiError) return `${e.status} ${e.code}`;
+    if (e instanceof ConnectionLostError) return e.message;
+    throw e;
+  } finally {
+    stop();
+  }
 }
 TS
 
@@ -386,7 +426,7 @@ step "run the tests under ${RUNTIME} (each instance on its own database, no post
 
 step "the scaffolded integration test and the TypeScript tests really ran"
 OUT="$( cd go && go test ./tests/ -count=1 -v -run 'TestHealth|TestTSApi' 2>&1 )" || { echo "$OUT" >&2; exit 1; }
-for t in TestHealth TestTSApi/UserMe TestTSApi/Number TestTSApi/Params; do
+for t in TestHealth TestTSApi/UserMe TestTSApi/Number TestTSApi/Params TestTSApi/Connection; do
   grep -q -- "--- PASS: ${t} " <<<"$OUT" || { echo "$OUT" >&2; echo "expected ${t} to pass" >&2; exit 1; }
   echo "    ✓ ${t}"
 done

@@ -26,6 +26,7 @@ Back to [README](README.md) | See also: [Installation](INSTALL.md)
   - [Noticing an upgrade in an open page](#noticing-an-upgrade-in-an-open-page)
 - [Stream Endpoints](#stream-endpoints)
 - [Raw Endpoints](#raw-endpoints)
+- [Dropped connections](#dropped-connections) — the TypeScript client holds and resends calls; the server runs each write once
 - [Database](#database)
   - [Migrations](#migrations)
   - [Migration identifiers](#migration-identifiers-independent-migration-lines)
@@ -157,7 +158,7 @@ app.SetFrontend(FrontendFS())
 `./schemaf.sh codegen` does two things for the frontend:
 
 1. **Scaffold** — if `frontend/` doesn't exist, creates a Vite + TypeScript setup with React (the default) and runs `npm install`, which writes `frontend/package-lock.json`. Commit it: `build` installs exactly what it pins (see [Lockfiles](INSTALL.md#lockfiles))
-2. **Generate** — creates `go/app/frontend.gen.go` (embeds `frontend/dist/` into the Go binary), `frontend/src/api/generated/api.gen.ts` (type-safe API client from OpenAPI spec), `frontend/src/api/generated/config.gen.ts` ([runtime config](#runtime-config-public_)) and `frontend/src/api/generated/version.gen.ts` ([noticing an upgrade](#noticing-an-upgrade-in-an-open-page))
+2. **Generate** — creates `go/app/frontend.gen.go` (embeds `frontend/dist/` into the Go binary), `frontend/src/api/generated/api.gen.ts` (type-safe API client from OpenAPI spec), `frontend/src/api/generated/connection.gen.ts` ([dropped connections](#dropped-connections)), `frontend/src/api/generated/config.gen.ts` ([runtime config](#runtime-config-public_)) and `frontend/src/api/generated/version.gen.ts` ([noticing an upgrade](#noticing-an-upgrade-in-an-open-page))
 
 If `frontend/` exists, codegen validates it: the required files must be present, and `vite.config.ts`, `index.html` and the entry file (`src/main.tsx` or `src/main.ts`) must contain the [runtime config](#runtime-config-public_) setup. If something is missing, codegen stops and prints what to add.
 
@@ -415,7 +416,7 @@ api: the OnResponseHeaders hook set X-Schemaf-Build: the X-Schemaf- prefix is re
 
 Handlers are not checked, but the prefix is reserved for them as well: don't set `X-Schemaf-*` headers anywhere.
 
-**Order per request**: schemaf's headers → `OnResponseHeaders` → reserved-prefix check → route gate → authentication → `OnRequest` → handler.
+**Order per request**: schemaf's headers → `OnResponseHeaders` → reserved-prefix check → route gate → authentication → [`Idempotency-Key`](#the-servers-side-idempotency-key) (a repeat is answered here) → `OnRequest` → handler.
 
 #### Upgrading: response headers
 
@@ -1209,10 +1210,8 @@ The frontend reads the domain and client ID with `config()` (see [Runtime config
 
 ```ts
 import { createAuth0Client } from "@auth0/auth0-spa-js";
-import { Api } from "./api/generated/api.gen";
+import { api } from "./api/generated/api.gen";
 import { config } from "./api/generated/config.gen";
-
-const api = new Api();
 
 // 1. Is Auth0 active on this instance, and with which application?
 const domain = config("PUBLIC_AUTH0_DOMAIN");
@@ -1234,7 +1233,7 @@ if (domain && clientId) {
 
     // 4. Exchange it for a schemaf session. The cookie is set;
     //    authenticated endpoints now just work.
-    await api.api.postApiAuthAuth0Login({ id_token: claims!.__raw });
+    await api.postApiAuthAuth0Login({ id_token: claims!.__raw });
   }
 
   // Login button: onClick={() => auth0.loginWithRedirect()}
@@ -1425,8 +1424,8 @@ app.OnRequest(func(ctx context.Context, a *api.Admission) (context.Context, erro
 
 The hook can call as many of your own functions as it likes; that is how you compose several steps.
 
-- **Where it runs**: on every request that reaches a route in `openapi.json`: your endpoints at all three [auth levels](#auth-levels) (`AuthNone` included), typed, [raw](#raw-endpoints) and [stream](#stream-endpoints), and schemaf's own `/api/*` routes (`/api/health`, `/api/status`, `/api/config`, the login, logout and refresh routes, `/api/user/me`, `/api/errors/{id}`). It does **not** run for the frontend, for `/openapi.json`, or for the [route gate's](#routing) own 404 and 405.
-- **Order**: route gate → authentication → `OnRequest` → handler. A failed authentication (401, 403) answers before the hook; the hook never sees it.
+- **Where it runs**: on every request that reaches a route in `openapi.json`: your endpoints at all three [auth levels](#auth-levels) (`AuthNone` included), typed, [raw](#raw-endpoints) and [stream](#stream-endpoints), and schemaf's own `/api/*` routes (`/api/health`, `/api/status`, `/api/config`, the login, logout and refresh routes, `/api/user/me`, `/api/errors/{id}`). It does **not** run for the frontend, for `/openapi.json`, for the [route gate's](#routing) own 404 and 405, or for a write repeated with the same [`Idempotency-Key`](#the-servers-side-idempotency-key), which gets the first run's answer: the hook ran for that one.
+- **Order**: route gate → authentication → `Idempotency-Key` → `OnRequest` → handler. A failed authentication (401, 403) answers before the hook; the hook never sees it.
 - **Who is calling**: `a.Subject()` gives the authenticated subject, or `("", false)` for an anonymous caller on `AuthOptional` and for every caller on `AuthNone` (credentials are still never looked at there). The hook's `ctx` carries the authentication result too, so `api.Subject(ctx)` reports the same.
 - **Enrich**: the returned context is the one the handler gets: `ctx` in `Handle` and `Stream`, `r.Context()` in `HandleRaw` and schemaf's own handlers. Everything schemaf calls with that context sees it too, such as [`CanSeeErrorDetails`](#error-details).
 - **Refuse**: a returned error answers the request exactly like an endpoint error (status, code, message, logging, the 5xx `id`, see [Error responses](#error-responses)), and the handler does not run. An `api.ErrUnauthorized` from the hook leaves the session cookie alone, as from an endpoint; a cookie renewal that authentication already did stays done.
@@ -1532,18 +1531,22 @@ Codegen writes `frontend/src/api/generated/version.gen.ts` with two functions:
 | `loadedVersion(): string` | the version in the page's meta tag, or `"dev"` without one |
 | `serverVersionChanged(res: Response): boolean` | whether the response's `X-Schemaf-Version` differs from `loadedVersion()`; `false` when the response has no such header (e.g. an opaque response) |
 
-Your app decides where to look (its own fetch wrapper, or the generated client's `customFetch`) and what to show. schemaf neither wraps `fetch` nor polls:
+Your app decides where to look and what to show; schemaf doesn't check on its own. Wrap [`apiFetch`](#dropped-connections), which keeps its behaviour, and use the wrapper for raw endpoints and as the generated client's `customFetch`. It sees the successful answers; error answers are thrown as `ApiError`:
 
 ```ts
+import { Api } from "./api/generated/api.gen";
+import { apiFetch } from "./api/generated/connection.gen";
 import { serverVersionChanged } from "./api/generated/version.gen";
 
-export async function apiFetch(input: RequestInfo, init?: RequestInit): Promise<Response> {
-  const res = await fetch(input, init);
+export async function appFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const res = await apiFetch(input, init);
   if (serverVersionChanged(res)) {
     showReloadBanner(); // your UI: "A new version is available — reload"
   }
   return res;
 }
+
+export const api = new Api({ customFetch: appFetch }).api;
 ```
 
 In development the page and the server are both `dev`, so nothing ever changes.
@@ -1671,6 +1674,103 @@ Same struct pattern, same `Method()`, `Path()`, `Auth()`. The only difference is
 - If `HandleRaw` returns a non-nil error and you haven't written a response yet, the framework writes the standard [error response](#error-responses), exactly as for `Handle` (`ErrNotFound` → 404 `not_found`, `api.Error` codes, `Retry-After`, etc.)
 - If you've already started writing a response (set headers, streamed bytes), return `nil` and handle errors yourself
 - Auth works identically, with the same [three levels](#auth-levels) — at `api.AuthRequired` the token and session are validated before `HandleRaw` is called, and `api.Subject(r.Context())` returns the authenticated user ID; at `api.AuthOptional` it returns `("", false)` for anonymous callers
+- In the frontend, call raw endpoints with `apiFetch` from `connection.gen.ts` rather than `fetch`: it carries the call through a [dropped connection](#dropped-connections) and throws the same typed errors as the generated client
+
+## Dropped connections
+
+The generated TypeScript client carries a call through a dropped connection: it holds the call, waits until the server answers again, and sends it again. A write is still run once: it carries an idempotency key, and the server keeps the answer under that key. Nothing here is configurable.
+
+```ts
+import { api } from "./api/generated/api.gen";
+import { connection, apiFetch, ApiError, ServerError, ConnectionLostError } from "./api/generated/connection.gen";
+
+await api.postApiGames(request, { signal });                  // held, resent, run once
+await apiFetch("/api/files", { method: "POST", body: file }); // raw endpoints, same behaviour
+```
+
+| Export | From | What it is |
+|---|---|---|
+| `api` | `api.gen.ts` | the finished client: every endpoint is a method on it |
+| `apiFetch` | `connection.gen.ts` | `fetch` with the same behaviour, for [raw endpoints](#raw-endpoints). It returns as soon as the headers are there, so downloads and event streams aren't buffered. It is for the app's own API only, not for other origins |
+| `connection` | `connection.gen.ts` | the connection's state, shared by `api` and `apiFetch` |
+| `ApiError`, `ServerError`, `ConnectionLostError` | `connection.gen.ts` | what calls throw |
+
+An app's own `new Api(...)` behaves as before: no holding, no key, and it throws the response. `new Api({ customFetch: apiFetch })`, or a wrapper around `apiFetch`, gets the behaviour too, except that a connection breaking halfway through a body isn't carried.
+
+### The connection's state
+
+```ts
+connection.state;                                    // "online" | "unreachable" | "unavailable"
+const stop = connection.subscribe((state) => { … }); // called on every change, not at once
+connection.retryNow();                               // probe now instead of at the next interval
+```
+
+schemaf ships no UI for it: an overlay with a retry button is a few lines in your framework (in React: `useSyncExternalStore(connection.subscribe, () => connection.state)`).
+
+| State | When |
+|---|---|
+| `unreachable` | no answer at all: `fetch` was rejected (other than through the caller's `signal`), or a call hangs and the probe got no answer either |
+| `unavailable` | a proxy answered in the app's place: 502, 503 or 504 without `X-Schemaf-Version`, or any answer without it to a probe |
+
+A 502, 503 or 504 *with* that header is the app's own answer (`api.ErrBadGateway`, `api.ErrUnavailable`, `api.ErrGatewayTimeout`), and the call throws a `ServerError`.
+
+- **Probing.** While not `online`, the client requests `GET /api/config`: at once, then at growing intervals up to 10 seconds, on `retryNow()`, and when the browser reports `online`. Any answer from the app counts. `/api/health` would be wrong here: it answers 503 when an external service is down.
+- **Hanging calls.** A dead mobile connection often leaves `fetch` waiting for minutes. When a call has had no answer for 10 seconds, the client probes in parallel, and again every 10 seconds. If the probe succeeds, the call keeps waiting, since slow endpoints are legitimate; if it fails, the attempt is aborted and the call is held. Over HTTP/1.1 a browser opens at most 6 connections to a host, so slow calls can keep the probe from leaving the browser: when a probe times out with more than 5 calls under way, the client ends the newest ones, sends them again later, and keeps to 5 at a time from then on. Connections it doesn't know of (`EventSource`, other tabs) can still crowd the probe out; HTTP/2 has no such limit.
+
+### Holding and resending
+
+- Calls started while not `online` wait, and are sent once it is back.
+- A **write** (POST, PUT, PATCH, DELETE) carries an `Idempotency-Key` header, generated once per call and kept for all its resends. Reads carry none.
+- A write that was sent is no longer resent 5 minutes after its first send: it throws `ConnectionLostError`. A write the server is still working on is not cut off.
+- Reads, and writes that were never sent, wait as long as the outage lasts.
+- A read that still fails after 3 resends although the server is reachable (e.g. a proxy timeout, 504 each time) throws `ConnectionLostError`.
+- The caller's `signal` ends a waiting call, which rejects with the abort.
+- `api`'s methods read the whole answer before they return, so a connection breaking halfway through a body is carried too. Event streams (`text/event-stream`) are the exception. Read other endless or very large bodies with `apiFetch`, where a connection breaking after the headers is the caller's to handle.
+- A `ReadableStream` request body can't be sent twice: if its one attempt fails, the call throws `ConnectionLostError`.
+
+### Client errors
+
+| Error | When | Fields |
+|---|---|---|
+| `ApiError` | every answer with status 400 and up, except a proxy's 502, 503 and 504 (see [above](#the-connections-state)) | `status`, `code`, `message` (see [Error responses](#error-responses)) |
+| `ServerError` (an `ApiError`) | every 5xx that is thrown | also `id`, for [`/api/errors/{id}`](#error-details) |
+| `ConnectionLostError` | the client gave the call up. For a write that was sent, the outcome is unknown: it may have run | |
+
+```ts
+try {
+  await api.postApiGames(request);
+} catch (e) {
+  if (e instanceof ApiError && e.code === "last_head") { … }
+  else if (e instanceof ConnectionLostError) { … } // reload the data to see whether it ran
+}
+```
+
+An error answer that isn't JSON (e.g. a proxy's HTML 413) is an `ApiError` with an empty `code`. The browser's own network errors, whose text differs per browser, never reach the caller. A call `fetch` can't even build (an invalid URL, a GET with a body) is a bug in the calling code and throws `fetch`'s `TypeError` at once.
+
+### The server's side: `Idempotency-Key`
+
+On a write, the `Idempotency-Key` header means: finish this even if I disconnect, and keep the answer for me. It works on every write route (typed, raw and schemaf's own) and for any client. Without the header, and on other methods, nothing changes.
+
+- **The handler runs to its end.** Its context is not cancelled when the client disconnects, and a client that stops reading the answer for 10 seconds counts as gone.
+- **A repeat gets the first run's answer**: status, headers (cookies included, so a resent login still signs in) and body, whatever the status. The handler doesn't run again, and neither does [`OnRequest`](#per-request-hook-onrequest). A repeat that arrives while the first still runs waits for it.
+- **Answers are kept for 10 minutes** after the handler finished, in memory: no table, no migration, and it works for apps without a database.
+- **Keys are separate per subject**; all anonymous callers share one space, so keys must be unguessable (128 random bits, as the client generates). Authentication runs on every repeat.
+- **A panic** in the handler is answered as a normal 500 and kept, instead of cutting the connection, which the client would take for an outage. A panic after the response has started still cuts it, as does `panic(http.ErrAbortHandler)`, and nothing is kept.
+- **A request whose body broke off** counts as not run: a repeat runs the handler.
+
+| Misuse | Answer |
+|---|---|
+| the key was used with another method or path | 422 `idempotency_key_reused` |
+| an empty key, more than one, or one over 255 bytes | 400 `bad_request` |
+
+**The limit: a restart forgets the answers.** A write runs once *while the server keeps running*. If it finished, its answer got lost, and the server restarts before the resend, it runs again. The same goes for a write the restart interrupted halfway: put what must happen together into one transaction. Several replicas don't share their answers either. Where running twice is unacceptable, make the operation itself idempotent, e.g. with a unique constraint.
+
+#### Upgrading: dropped connections
+
+- Run `./schemaf.sh codegen` to get `connection.gen.ts` and the exported `api`.
+- Replace your own `new Api()` with the exported `api`. It is the object with the methods: `api.api.getApiTodos()` becomes `api.getApiTodos()`.
+- Catch `ApiError` instead of the thrown response: `e.status` stays, `e.error.code` becomes `e.code` and `e.error.error` becomes `e.message`.
+- Turn off retries of network failures in your data layer (e.g. TanStack Query's `retry`) for these calls; the client does them.
 
 ## Database
 
@@ -1905,7 +2005,8 @@ Codegen is fast, so it always runs every step; there are no single-step subcomma
    - Generates `gen/schema-sources` — the packages outside `go/api/` that declare a type the spec's schemas are built from, one glob per line (e.g. `go/obj/*.go`), plus `go/go.mod` when a schema type comes from a dependency. Empty when every type is declared in `go/api/`
 
 4. **OpenAPI spec → TypeScript client**
-   - Generates `frontend/src/api/generated/api.gen.ts` — type-safe client for your frontend
+   - Generates `frontend/src/api/generated/api.gen.ts` — type-safe client for your frontend. It ends with the finished instance, `export const api`
+   - Generates `frontend/src/api/generated/connection.gen.ts` — what `api` does when the connection drops, `apiFetch` and the error classes (see [Dropped connections](#dropped-connections))
    - No running server needed
 
    Codegen also writes `frontend/src/api/generated/config.gen.ts`, the reader for [runtime config](#runtime-config-public_), and `frontend/src/api/generated/version.gen.ts`, the [version check](#noticing-an-upgrade-in-an-open-page).

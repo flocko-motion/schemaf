@@ -222,6 +222,7 @@ Codegen produces:
 - `gen/openapi.json` → OpenAPI spec
 - `gen/schema-sources` → the packages declaring the API's types (input to the freshness check)
 - `frontend/src/api/generated/api.gen.ts` → TypeScript client
+- `frontend/src/api/generated/connection.gen.ts` → what the client does when the connection drops
 
 ## schemaf.sh
 
