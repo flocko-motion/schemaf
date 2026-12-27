@@ -55,6 +55,19 @@ func TestConnectionTS(t *testing.T) {
 	runNode(t, nodeDir(t, "connection.test.ts"), "--test", "connection.test.ts")
 }
 
+// connection.gen.ts compiles in projects with stricter compiler options than
+// the scaffold's: an app can't fix a generated file.
+func TestConnectionTSTypeChecks(t *testing.T) {
+	cmd := exec.Command("npx", "--yes", "--package=typescript@5.7.3", "tsc", "--noEmit", "--strict",
+		"--exactOptionalPropertyTypes", "--noUnusedLocals", "--noUnusedParameters",
+		"--target", "ES2020", "--lib", "ES2020,DOM,DOM.Iterable", "--module", "ESNext",
+		"--moduleResolution", "bundler", "connection.gen.ts")
+	cmd.Dir = nodeDir(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tsc: %v\n%s", err, out)
+	}
+}
+
 // Codegen writes connection.gen.ts next to the client, which imports it.
 func TestFrontendGenWritesConnectionTS(t *testing.T) {
 	t.Chdir(t.TempDir())
