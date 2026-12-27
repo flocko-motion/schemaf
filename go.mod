@@ -1,6 +1,6 @@
 module github.com/flocko-motion/schemaf
 
-go 1.25.0
+go 1.27.5
 
 require (
 	github.com/coreos/go-oidc/v3 v3.21.0

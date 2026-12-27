@@ -1427,7 +1427,7 @@ func TestDockerfileStageOrder(t *testing.T) {
 		}
 		instrs := dockerfileInstructions(readFile(t, "Dockerfile.gen"))
 		requireInOrder(t, instrs,
-			"FROM node:22-alpine AS frontend",
+			"FROM node:24-alpine AS frontend",
 			"WORKDIR /src/frontend",
 			"COPY frontend/package*.json ./",
 			"RUN npm ci",

@@ -13,7 +13,7 @@ import (
 
 // The TypeScript client generator, pinned to an exact version: an unpinned npx
 // fetches whatever is newest, so the same openapi.json could produce a
-// different api.gen.ts from one day to the next. Requires Node >= 20.
+// different api.gen.ts from one day to the next. Requires Node >= 24 (INSTALL.md › Prerequisites).
 const (
 	swaggerTSAPIPkg     = "swagger-typescript-api"
 	swaggerTSAPIVersion = "13.14.0"

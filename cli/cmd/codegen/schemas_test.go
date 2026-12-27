@@ -24,7 +24,7 @@ func offlineGoMod(t *testing.T, module, schemafVersion string, deps map[string]s
 	if err != nil {
 		t.Fatal(err)
 	}
-	gomod = "module " + module + "\n\ngo 1.25.0\n\nrequire " + schemafModule + " " + schemafVersion + "\n\nreplace " + schemafModule + " => " + checkout + "\n"
+	gomod = "module " + module + "\n\ngo 1.27.5\n\nrequire " + schemafModule + " " + schemafVersion + "\n\nreplace " + schemafModule + " => " + checkout + "\n"
 	for _, path := range slices.Sorted(maps.Keys(deps)) {
 		gomod += "\nrequire " + path + " v0.0.0\n\nreplace " + path + " => " + deps[path] + "\n"
 	}
