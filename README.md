@@ -173,9 +173,10 @@ myapp/
 │       ├── *.test.ts             # TypeScript tests against a running instance
 │       └── ts.gen_test.go        # Generated: Go wrappers for the TypeScript tests
 ├── frontend/                      # Your static site (any language/framework)
-│   ├── api/
-│   │   └── openapi.gen.ts        # Generated: TypeScript client
 │   ├── src/
+│   │   └── api/generated/
+│   │       ├── api.gen.ts        # Generated: TypeScript client
+│   │       └── connection.gen.ts # Generated: carries its calls through a dropped connection
 │   └── package.json
 └── compose/                       # Optional: *.yml for all envs, *.dev.yml for dev only
 ```

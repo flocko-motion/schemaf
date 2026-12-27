@@ -45,7 +45,8 @@ type Server struct {
 
 // Start starts the app's server: it connects to opts.DSN and runs the
 // migrations, loads the signing key (generating it on first boot), starts the
-// session store and its cleanup, activates the identity providers and the
+// session store and its cleanup and the cleanup of stored answers
+// (api.RunIdempotencySweep), activates the identity providers and the
 // OnLogin, OnRequest and OnResponseHeaders hooks, runs the OnBeforeServe hooks, starts the
 // AddService services and serves on opts.Listener. A failing OnBeforeServe
 // hook fails it before any service starts. A wrong OnRequest or
@@ -105,6 +106,7 @@ func (a *App) start(ctx context.Context, s *Server, opts ServerOptions) error {
 		api.InitSessions(sessions)
 		s.goService(ctx, sessions.RunSessionCleanup)
 	}
+	s.goService(ctx, api.RunIdempotencySweep)
 	api.SetIdentityProviders(providers)
 	api.SetOnLogin(a.onLogin)
 	api.SetOnRequest(a.onRequest)

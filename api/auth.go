@@ -262,7 +262,7 @@ func sameOrigin(r *http.Request) bool {
 }
 
 // withAuth wraps next in the auth middleware for level, followed by the
-// OnRequest hook.
+// idempotency keys of writes (runOnce) and the OnRequest hook.
 //
 // AuthNone never looks at credentials: the hook runs anonymous.
 // AuthRequired and AuthOptional authenticate the request (cookie or Bearer),
@@ -275,7 +275,7 @@ func withAuth(level AuthLevel, next http.Handler) http.Handler {
 	switch level {
 	case AuthNone:
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			runOnRequest(w, r, next)
+			runOnce(w, r, next)
 		})
 	case AuthOptional, AuthRequired:
 	default:
@@ -285,7 +285,7 @@ func withAuth(level AuthLevel, next http.Handler) http.Handler {
 		info, renew, aerr := authenticate(r)
 		if aerr != nil {
 			if aerr.noCredentials && level == AuthOptional {
-				runOnRequest(w, r, next)
+				runOnce(w, r, next)
 				return
 			}
 			if aerr.status == http.StatusUnauthorized && info.viaCookie {
@@ -301,7 +301,7 @@ func withAuth(level AuthLevel, next http.Handler) http.Handler {
 			}
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyAuth{}, info)
-		runOnRequest(w, r.WithContext(ctx), next)
+		runOnce(w, r.WithContext(ctx), next)
 	})
 }
 
