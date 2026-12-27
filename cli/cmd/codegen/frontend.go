@@ -28,6 +28,13 @@ var versionGenTS string
 // upgrade in an open page).
 const versionGenTSOut = "frontend/src/api/generated/version.gen.ts"
 
+//go:embed connection.gen.ts.tmpl
+var connectionGenTS string
+
+// connectionGenTSOut is the client's connection handling (see EXTEND.md,
+// Dropped connections). api.gen.ts imports it (see apiInstanceTS).
+const connectionGenTSOut = "frontend/src/api/generated/connection.gen.ts"
+
 func runFrontendGen() error {
 	// Only generate if project has a frontend/ directory.
 	if _, err := os.Stat("frontend"); os.IsNotExist(err) {
@@ -65,6 +72,7 @@ func runFrontendGen() error {
 	for _, f := range []struct{ path, content string }{
 		{configGenTSOut, configGenTS},
 		{versionGenTSOut, versionGenTS},
+		{connectionGenTSOut, connectionGenTS},
 	} {
 		if err := writeStaticTS(f.path, f.content); err != nil {
 			return err
@@ -75,7 +83,8 @@ func runFrontendGen() error {
 }
 
 // writeStaticTS writes a generated TypeScript file whose content is the same
-// for every project (the runtime config reader, the version check).
+// for every project (the runtime config reader, the version check, the connection
+// handling).
 func writeStaticTS(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
