@@ -21,7 +21,7 @@ func TestScaffoldedWiringCompiles(t *testing.T) {
 	data := map[string]any{"Name": "compiletest"}
 
 	files := map[string]string{
-		"go.mod":               "module schemaf.local/compiletest\n\ngo 1.25.0\n\nrequire github.com/flocko-motion/schemaf v0.0.0\n\nreplace github.com/flocko-motion/schemaf => " + checkout + "\n",
+		"go.mod":               "module schemaf.local/compiletest\n\ngo 1.27.5\n\nrequire github.com/flocko-motion/schemaf v0.0.0\n\nreplace github.com/flocko-motion/schemaf => " + checkout + "\n",
 		"api/endpoints.gen.go": "package api\n\nfunc Provider() {}\n",
 		"db/migrations.gen.go": "package db\n\nimport \"embed\"\n\nfunc Provider() embed.FS { return embed.FS{} }\n",
 		"app/frontend.gen.go":  "package app\n\nimport \"io/fs\"\n\nfunc FrontendFS() fs.FS { return nil }\n",

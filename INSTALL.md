@@ -28,7 +28,7 @@ Back to [README](README.md) | Next: [Extending Your Project](EXTEND.md)
 
 ## Prerequisites
 
-- Go
+- Go 1.27.5 or later
 - [podman](https://podman.io/docs/installation) (rootless) and [docker-compose](https://docs.docker.com/compose/install/standalone/) — the default [container runtime](#container-runtime)
   ```bash
   # macOS
@@ -43,11 +43,19 @@ Back to [README](README.md) | Next: [Extending Your Project](EXTEND.md)
   ```
   `podman compose` hands off to an external compose provider. schemaf requires it to be **docker-compose**, not `podman-compose`; podman picks docker-compose automatically when it is on your `PATH` (check with `podman compose version` — it must print `Docker Compose version …`). docker-compose talks to podman through podman's API socket (`DOCKER_HOST` if set, otherwise podman's own). On macOS the podman machine provides it; on Linux it is the user's `podman.socket`, which has to be enabled once, as above, by every user that runs compose (`dev`, `test`, `run`); `build` and `load` don't need it.
 - Or Docker with the Compose plugin, if you set `SCHEMAF_RUNTIME=docker` (see [Container runtime](#container-runtime))
-- Node.js (for TypeScript codegen and frontend)
+- Node.js 24 or later (for TypeScript codegen and the frontend; the image build uses Node 24)
 - `gotestsum` for pretty test output (recommended):
   ```bash
   go install gotest.tools/gotestsum@latest
   ```
+
+#### Upgrading: Go 1.27.5 and Node 24
+
+schemaf used to accept Go 1.25 and named no Node version.
+
+- `./schemaf.sh upgrade` raises the `go` line in `go/go.mod` and `go.work` to 1.27.5; commit both. An older Go downloads the version it needs by itself, unless `GOTOOLCHAIN=local` is set: then install Go 1.27.5 or later first.
+- The image build compiles with exactly the version in `go/go.mod` (`golang:<version>-alpine`). To pick up a later patch release, raise that line: `go get go@1.27.6` in `go/`, for example.
+- The image build runs the frontend's `npm ci`, `npm run build` and `build:go` on Node 24 instead of 22. Old versions of packages with native code may have to be updated; try it with `./schemaf.sh build`. Use Node 24 or later on dev hosts too.
 
 ## Quickstart
 
@@ -83,7 +91,7 @@ cd go && go mod init myapp && go get github.com/flocko-motion/schemaf@latest && 
 
 Create `go.work` in the project root (required — `schemaf.sh` runs Go from the project root):
 ```
-go 1.25.0
+go 1.27.5
 
 use (
     ./go
